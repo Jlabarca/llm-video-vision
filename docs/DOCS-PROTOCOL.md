@@ -524,8 +524,7 @@ person types on purpose. `--and-run` opts in, and from there Rule 18 governs the
 
 **Exception — the stop set.** (i) *An important issue*: a build or test failure that survives one
 fix attempt; a reviewer escalation; a pre-commit hook the session cannot satisfy. (ii) *A real
-question*: the next box carries a `human:` marker (stop **at** it, never past it — later boxes may
-depend on it); the phase depends on an Open Question resolved `DEFERRED`; a `<TBD>` sits in a file
+question*: pending human gates block their dependent work; record the missing evidence, leave human boxes unchecked and continue independent engineering work whose independence is established from tracker requirements and code. Unknown dependencies stay blocked. Never fabricate evidence or promote with unmet gates; the phase depends on an Open Question resolved `DEFERRED`; a `<TBD>` sits in a file
 the box needs; a fork the session cannot resolve alone. (iii) *Infeasibility*: more than six phases
 queued in one run; the run budget; another writer holds the tracker (Rule 23). Nothing else stops a
 default-mode run — in particular a non-empty `/qa-pass` punch list is collected and reported, not
