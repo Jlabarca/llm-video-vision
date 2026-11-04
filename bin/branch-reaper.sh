@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+
+# One-release legacy environment fallback.
+export ORKEST_AGENT_BRANCH_PREFIX="${ORKEST_AGENT_BRANCH_PREFIX:-${GHOSTDEV_AGENT_BRANCH_PREFIX:-}}"
+export ORKEST_BRANCH_REAPER_REPO="${ORKEST_BRANCH_REAPER_REPO:-${GHOSTDEV_BRANCH_REAPER_REPO:-}}"
 # branch-reaper.sh -- list every agent branch with its PROOF CLASS, and optionally reap the
 # classes whose proof is a graph fact.
 # DOCS-PROTOCOL Rule 21.
@@ -30,11 +34,11 @@
 set -uo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="${GHOSTDEV_BRANCH_REAPER_REPO:-$(dirname "$SCRIPT_DIR")}"
+REPO_ROOT="${ORKEST_BRANCH_REAPER_REPO:-$(dirname "$SCRIPT_DIR")}"
 DAYS=7
 REAP=0
 COUNT_ONLY=0
-PREFIX="${GHOSTDEV_AGENT_BRANCH_PREFIX:-ghostdev/}"
+PREFIX="${ORKEST_AGENT_BRANCH_PREFIX:-ghostdev/}"
 
 while [ $# -gt 0 ]; do
   case "$1" in

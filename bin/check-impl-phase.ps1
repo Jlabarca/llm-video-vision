@@ -2,14 +2,18 @@
 # bin/check-impl-phase.ps1
 # PreToolUse hook (Edit|Write matcher).
 # Warn-mode by default: prints active IMPL phase ID to stderr, exits 0.
-# Block-mode (env GHOSTDEV_HOOK_BLOCK=1 OR per-IMPL "block-mode: true" header flag):
+# Block-mode (env ORKEST_HOOK_BLOCK=1 OR per-IMPL "block-mode: true" header flag):
 #   exits 2 if active phase is found and edit appears off-target.
 # Rules 22/23: four warn-only tracker-edit checks (evidence suffix, truncation, swallowed
 #   code, foreign lock). They never block and never change the exit code.
+# The POSIX twin materializes JSON before native Python; policy decisions stay identical.
 
 param(
     [string]$RepoRoot = (Resolve-Path "$PSScriptRoot/..").Path
 )
+# One-release process-local legacy environment fallback.
+if (-not $env:ORKEST_HOOK_BLOCK) { $env:ORKEST_HOOK_BLOCK = $env:GHOSTDEV_HOOK_BLOCK }
+
 
 $ErrorActionPreference = 'Stop'
 $logDir = Join-Path $RepoRoot '.claude/logs/hooks'
@@ -25,6 +29,7 @@ function Write-HookLog {
 }
 
 # ── Tracker-edit checks (DOCS-PROTOCOL Rules 22 + 23). WARN ONLY — none of these blocks. ──
+# The Bash twin materializes input and metadata files to avoid MSYS/native pipe EOF stalls.
 # Reads the PreToolUse stdin payload once. Four checks, one stderr line each:
 #   (a) Rule 22 amendment — SWALLOWED CODE. A writer that eats newlines collapses a whole block
 #       onto one line beginning with `//` or `#`, commenting every statement out. It COMPILES
@@ -58,7 +63,7 @@ if ($__raw) {
             Write-HookLog 'warn' "rule22-swallowed $([IO.Path]::GetFileName($__fp)) $($__swallowed.Count)"
         }
     }
-    if ($__fp -and $__fp -match '-IMPL\.md$') {
+    if ($__fp -and $__fp -match '(-(IMPL|ORK)|\.imp)\.md$') {
         $__stem = [IO.Path]::GetFileNameWithoutExtension($__fp)
         # (b) evidence
         if ($__new) {
@@ -93,7 +98,7 @@ if ($__raw) {
 }
 
 # Find active IMPL — first unchecked checkbox in any docs/*-IMPL.md
-$implFiles = Get-ChildItem -Path (Join-Path $RepoRoot 'docs') -Filter '*-IMPL.md' -ErrorAction SilentlyContinue
+$implFiles = @(Get-ChildItem -Path (Join-Path $RepoRoot 'docs') -Filter '*-IMPL.md' -File -ErrorAction SilentlyContinue; Get-ChildItem -Path (Join-Path $RepoRoot 'docs/orkest') -Filter '*-ORK.md' -File -ErrorAction SilentlyContinue; Get-ChildItem -Path (Join-Path $RepoRoot 'docs/orkest') -Filter '*.imp.md' -File -ErrorAction SilentlyContinue)
 if (-not $implFiles) {
     Write-HookLog 'noop' 'no IMPL files found'
     exit 0
@@ -129,8 +134,8 @@ if (-not $activePhase) {
 $line = "[hook] phase: $activePhase ($activeImpl) - $activeDescription"
 
 # Decide warn vs block
-# GHOSTDEV-RENAME.2: GHOSTDEV_HOOK_BLOCK is the current name; GHOST_HARNESS_* + MAREMOTO_METHOD_* are honored as legacy fallbacks.
-$blockGlobal = ($env:GHOSTDEV_HOOK_BLOCK ?? $env:GHOST_HARNESS_HOOK_BLOCK ?? $env:MAREMOTO_METHOD_HOOK_BLOCK) -eq '1'
+# GHOSTDEV-RENAME.2: ORKEST_HOOK_BLOCK is the current name; GHOST_HARNESS_* + MAREMOTO_METHOD_* are honored as legacy fallbacks.
+$blockGlobal = ($env:ORKEST_HOOK_BLOCK ?? $env:GHOST_HARNESS_HOOK_BLOCK ?? $env:MAREMOTO_METHOD_HOOK_BLOCK) -eq '1'
 $shouldBlock = $blockGlobal -or $activeBlockMode
 
 if ($shouldBlock) {

@@ -9,6 +9,9 @@
 param(
     [string]$RepoRoot = (Resolve-Path "$PSScriptRoot/..").Path
 )
+# One-release process-local legacy environment fallback.
+if (-not $env:ORKEST_EXTRA_IMPL_ROOTS) { $env:ORKEST_EXTRA_IMPL_ROOTS = $env:GHOSTDEV_EXTRA_IMPL_ROOTS }
+
 
 $ErrorActionPreference = 'SilentlyContinue'
 
@@ -24,21 +27,21 @@ if (-not (Test-Path $RepoRoot)) {
 
 # Recursive glob across the workspace. Exclude node_modules, build outputs, .git, and the
 # impl/planned/ overflow holding pen (those are intentionally plan-only — Rule 10).
-# Out-of-tree IMPLs can be added via $env:GHOSTDEV_EXTRA_IMPL_ROOTS
+# Out-of-tree IMPLs can be added via $env:ORKEST_EXTRA_IMPL_ROOTS
 # (semicolon-separated; GHOST_HARNESS_*/MAREMOTO_METHOD_* honored as legacy fallbacks). Absent by default.
-$excludePattern = '[\\/](node_modules|bin|obj|\.git|\.idea|impl[\\/]planned)[\\/]'
+$excludePattern = '[\\/](node_modules|bin|obj|\.git|\.idea|impl|orkest[\\/](done|planned|parked))[\\/]'
 
-$implFiles = Get-ChildItem -Path $RepoRoot -Filter '*-IMPL.md' -Recurse -File -ErrorAction SilentlyContinue |
-    Where-Object { $_.FullName -notmatch $excludePattern }
+$implFiles = Get-ChildItem -Path $RepoRoot -Recurse -File -ErrorAction SilentlyContinue |
+    Where-Object { ($_.Name -like '*-IMPL.md' -or $_.Name -like '*-ORK.md' -or $_.Name -like '*.imp.md') -and $_.FullName -notmatch $excludePattern }
 
-# GHOSTDEV-RENAME.2: GHOSTDEV_EXTRA_IMPL_ROOTS current; GHOST_HARNESS_*/MAREMOTO_METHOD_* legacy fallbacks.
-$extraRoots = $env:GHOSTDEV_EXTRA_IMPL_ROOTS ?? $env:GHOST_HARNESS_EXTRA_IMPL_ROOTS ?? $env:MAREMOTO_METHOD_EXTRA_IMPL_ROOTS
+# GHOSTDEV-RENAME.2: ORKEST_EXTRA_IMPL_ROOTS current; GHOST_HARNESS_*/MAREMOTO_METHOD_* legacy fallbacks.
+$extraRoots = $env:ORKEST_EXTRA_IMPL_ROOTS ?? $env:GHOST_HARNESS_EXTRA_IMPL_ROOTS ?? $env:MAREMOTO_METHOD_EXTRA_IMPL_ROOTS
 if ($extraRoots) {
     foreach ($extra in $extraRoots -split ';') {
         $extra = $extra.Trim()
         if ($extra -and (Test-Path $extra)) {
-            $implFiles += Get-ChildItem -Path $extra -Filter '*-IMPL.md' -Recurse -File -ErrorAction SilentlyContinue |
-                Where-Object { $_.FullName -notmatch $excludePattern }
+            $implFiles += Get-ChildItem -Path $extra -Recurse -File -ErrorAction SilentlyContinue |
+                Where-Object { ($_.Name -like '*-IMPL.md' -or $_.Name -like '*-ORK.md' -or $_.Name -like '*.imp.md') -and $_.FullName -notmatch $excludePattern }
         }
     }
 }

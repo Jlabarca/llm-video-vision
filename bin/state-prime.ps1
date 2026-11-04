@@ -8,6 +8,9 @@
 param(
     [string]$RepoRoot = (Resolve-Path "$PSScriptRoot/..").Path
 )
+# One-release process-local legacy environment fallback.
+if (-not $env:ORKEST_EXTRA_CAPABILITY_ROOTS) { $env:ORKEST_EXTRA_CAPABILITY_ROOTS = $env:GHOSTDEV_EXTRA_CAPABILITY_ROOTS }
+
 
 $ErrorActionPreference = 'Stop'
 $logDir = Join-Path $RepoRoot '.claude/logs/hooks'
@@ -57,9 +60,9 @@ if ([System.Text.RegularExpressions.Regex]::IsMatch($prompt, $designRegex)) {
         Write-HookLog 'inject' 'design-prompt -> CAPABILITIES.md missing hint'
     }
     # GDC.4.1 — fleet scope: sibling repos' capability indexes, from
-    # GHOSTDEV_EXTRA_CAPABILITY_ROOTS (semicolon-separated roots; statusline precedent).
+    # ORKEST_EXTRA_CAPABILITY_ROOTS (semicolon-separated roots; statusline precedent).
     # Forward-slash string concat (not Join-Path) so ps1/sh output stays byte-identical.
-    $extraRoots = $env:GHOSTDEV_EXTRA_CAPABILITY_ROOTS
+    $extraRoots = $env:ORKEST_EXTRA_CAPABILITY_ROOTS
     if ($extraRoots) {
         $found = @()
         foreach ($r in ($extraRoots -split ';')) {
@@ -85,15 +88,21 @@ if (-not $matchInfo.Success) {
 $prefix = $matchInfo.Groups[1].Value
 
 $implDir = Join-Path $RepoRoot 'docs'
-$candidates = Get-ChildItem -Path $implDir -Filter '*-IMPL.md' -ErrorAction SilentlyContinue
+$candidates = @(Get-ChildItem -Path $implDir -Filter '*-IMPL.md' -File -ErrorAction SilentlyContinue; Get-ChildItem -Path (Join-Path $implDir 'orkest') -Filter '*-ORK.md' -File -ErrorAction SilentlyContinue; Get-ChildItem -Path (Join-Path $implDir 'orkest') -Filter '*.imp.md' -File -ErrorAction SilentlyContinue)
 
 # Strategy: AUTH → AUTH-IMPL.md; OAUTH-FLOW → OAUTH-FLOW-IMPL.md or OAUTH-FLOW-MIGRATION-IMPL.md
 $matchedImpl = $null
 foreach ($impl in $candidates) {
     $base = [IO.Path]::GetFileNameWithoutExtension($impl.Name)
-    $stem = $base -replace '-IMPL$', ''
-    if ($stem -eq $prefix -or $stem.StartsWith($prefix) -or $prefix.StartsWith($stem.Substring(0, [Math]::Min($stem.Length, 4)))) {
-        $matchedImpl = $impl.Name
+    $stem = $base -replace '-(IMPL|ORK)$', ''
+    # <topic>.imp.md trackers spell the uppercase description in lowercase.
+    if ($base -clike '*.imp') { $stem = $base.Substring(0, $base.Length - 4).ToUpperInvariant() }
+    $hasPhase = (Get-Content $impl.FullName -Raw) -match ('(?m)^- \[[ x]\]\s+\*{0,2}' + [regex]::Escape($prefix) + '\.')
+    # A tracker owns the phase when it lists it, is named for it, or its name begins with the phase's
+    # word (METH -> METHODOLOGY). A shared four-character stem is NOT enough: every GHOST* phase
+    # would collide with whichever GHOST* tracker sorts first.
+    if ($hasPhase -or $stem -eq $prefix -or $stem.StartsWith($prefix)) {
+        $matchedImpl = $impl.FullName.Substring($implDir.Length + 1).Replace('\', '/')
         break
     }
 }
@@ -101,7 +110,7 @@ foreach ($impl in $candidates) {
 if (-not $matchedImpl) {
     foreach ($impl in $candidates) {
         if ($impl.Name -match "(^|[-_])$prefix([-_]|\.|$)") {
-            $matchedImpl = $impl.Name
+            $matchedImpl = $impl.FullName.Substring($implDir.Length + 1).Replace('\', '/')
             break
         }
     }

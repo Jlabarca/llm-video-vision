@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
+
+# One-release legacy environment fallback.
+export ORKEST_HOOK_BLOCK="${ORKEST_HOOK_BLOCK:-${GHOSTDEV_HOOK_BLOCK:-}}"
 # bin/check-impl-phase.sh
 # PreToolUse hook (Edit|Write matcher).
 # Warn-mode by default: prints active IMPL phase ID to stderr, exits 0.
-# Block-mode (env GHOSTDEV_HOOK_BLOCK=1 OR per-IMPL "block-mode: true" flag): exit 2.
+# Block-mode (env ORKEST_HOOK_BLOCK=1 OR per-IMPL "block-mode: true" flag): exit 2.
 # Rules 22/23: four warn-only tracker-edit checks (evidence suffix, truncation, swallowed
 #   code, foreign lock). They never block and never change the exit code.
 
@@ -36,7 +39,7 @@ log_hook() {
 __RAW=""
 if [ ! -t 0 ]; then __RAW=$(cat 2>/dev/null || true); fi
 if [ -n "$__RAW" ]; then
-    __TMP="${TMPDIR:-/tmp}/ghostdev-hook-$$"
+    __TMP="${TMPDIR:-/tmp}/orkest-hook-$$"
     __TOOL=""
     __FP=""
     __PARSED=0
@@ -49,24 +52,30 @@ if [ -n "$__RAW" ]; then
         # (pyenv-win) mangle -c when invoked from a POSIX shell, and a mangled extractor
         # would disable all four checks silently.
         __PYF="$__TMP.py"
-        cat > "$__PYF" <<'__GHOSTDEV_PY__'
+        __JSON="$__TMP.json"
+        __META_FILE="$__TMP.meta"
+        # Avoid EOF stalls in nested MSYS/native-Python stdin pipelines.
+        # Materialize the already-read payload and close stdin explicitly.
+        printf '%s' "$__RAW" > "$__JSON"
+        cat > "$__PYF" <<'__ORKEST_PY__'
 import json, sys
-d = json.load(sys.stdin)
+with open(sys.argv[2], encoding="utf-8") as source:
+    d = json.load(source)
 ti = d.get("tool_input") or {}
 c = ti.get("content")
 if c is None:
     c = ti.get("new_string")
 with open(sys.argv[1], "w", encoding="utf-8") as fh:
     fh.write(c if isinstance(c, str) else "")
-print(d.get("tool_name") or "")
-print(ti.get("file_path") or "")
-__GHOSTDEV_PY__
-        if __META=$(printf '%s' "$__RAW" | "$__PY" "$__PYF" "$__TMP" 2>/dev/null); then
+with open(sys.argv[3], "w", encoding="utf-8") as metadata:
+    metadata.write((d.get("tool_name") or "") + "\n" + (ti.get("file_path") or "") + "\n")
+__ORKEST_PY__
+        if "$__PY" "$__PYF" "$__TMP" "$__JSON" "$__META_FILE" </dev/null >/dev/null 2>/dev/null; then
             __PARSED=1
-            __TOOL=$(printf '%s\n' "$__META" | sed -n '1p' | tr -d '\r')
-            __FP=$(printf '%s\n' "$__META" | sed -n '2p' | tr -d '\r')
+            __TOOL=$(sed -n '1p' "$__META_FILE" | tr -d '\r')
+            __FP=$(sed -n '2p' "$__META_FILE" | tr -d '\r')
         fi
-        rm -f "$__PYF" 2>/dev/null || true
+        rm -f "$__PYF" "$__JSON" "$__META_FILE" 2>/dev/null || true
     elif command -v jq >/dev/null 2>&1; then
         __TOOL=$(printf '%s' "$__RAW" | jq -r '.tool_name // ""' 2>/dev/null || true)
         __FP=$(printf '%s' "$__RAW" | jq -r '.tool_input.file_path // ""' 2>/dev/null || true)
@@ -91,7 +100,7 @@ __GHOSTDEV_PY__
         esac
 
         case "$__FP" in
-            *-IMPL.md)
+            *-IMPL.md|*-ORK.md|*.imp.md)
                 __STEM=$(basename "$__FP" .md)
                 # (b) evidence
                 __BARE=$(awk '/^[[:space:]]*- \[x\]/ && !/evidence:/ && !/by the operator/ { n++ } END { print n+0 }' "$__TMP")
@@ -142,7 +151,7 @@ if [ ! -d "$REPO_ROOT/docs" ]; then
 fi
 
 # Sort IMPL files by mtime desc
-IMPL_LIST=$(find "$REPO_ROOT/docs" -maxdepth 1 -type f -name '*-IMPL.md' 2>/dev/null | \
+IMPL_LIST=$({ find "$REPO_ROOT/docs" -maxdepth 1 -type f -name '*-IMPL.md' 2>/dev/null; find "$REPO_ROOT/docs/orkest" -maxdepth 1 -type f \( -name '*-ORK.md' -o -name '*.imp.md' \) 2>/dev/null || true; } | \
             while read -r f; do
                 mtime=$(stat -c '%Y' "$f" 2>/dev/null || stat -f '%m' "$f" 2>/dev/null)
                 echo "$mtime|$f"
@@ -166,10 +175,10 @@ while IFS= read -r impl; do
     fi
 
     # First unchecked checkbox with phase ID
-    LINE=$(grep -m 1 -E '^- \[ \] \*?\*?[A-Z][A-Z0-9-]*\.[0-9]+(\.[0-9]+)?\*?\*?\s+[—-]\s+' "$impl" 2>/dev/null || true)
+    LINE=$(grep -m 1 -E '^- \[ \] \*?\*?[A-Z][A-Z0-9-]*\.[0-9]+(\.[0-9]+)?\*?\*?\s+(—|-)\s+' "$impl" 2>/dev/null || true)
     if [ -n "$LINE" ]; then
         ACTIVE_PHASE=$(echo "$LINE" | sed -E 's/^- \[ \] \*?\*?([A-Z][A-Z0-9-]*\.[0-9]+(\.[0-9]+)?)\*?\*?.*/\1/')
-        ACTIVE_DESC=$(echo "$LINE" | sed -E 's/^- \[ \] \*?\*?[A-Z][A-Z0-9-]*\.[0-9]+(\.[0-9]+)?\*?\*?\s+[—-]\s+(.*)$/\2/')
+        ACTIVE_DESC=$(echo "$LINE" | sed -E 's/^- \[ \] \*?\*?[A-Z][A-Z0-9-]*\.[0-9]+(\.[0-9]+)?\*?\*?\s+(—|-)\s+(.*)$/\3/')
         ACTIVE_IMPL=$(basename "$impl")
         ACTIVE_BLOCK_MODE=$BLOCK_MODE
         break
@@ -185,8 +194,8 @@ LINE="[hook] phase: $ACTIVE_PHASE ($ACTIVE_IMPL) - $ACTIVE_DESC"
 
 # Decide warn vs block
 SHOULD_BLOCK=0
-# GHOSTDEV-RENAME.2: GHOSTDEV_HOOK_BLOCK current; GHOST_HARNESS_*/MAREMOTO_METHOD_* legacy fallbacks.
-HOOK_BLOCK="${GHOSTDEV_HOOK_BLOCK:-${GHOST_HARNESS_HOOK_BLOCK:-${MAREMOTO_METHOD_HOOK_BLOCK:-0}}}"
+# GHOSTDEV-RENAME.2: ORKEST_HOOK_BLOCK current; GHOST_HARNESS_*/MAREMOTO_METHOD_* legacy fallbacks.
+HOOK_BLOCK="${ORKEST_HOOK_BLOCK:-${GHOST_HARNESS_HOOK_BLOCK:-${MAREMOTO_METHOD_HOOK_BLOCK:-0}}}"
 if [ "$HOOK_BLOCK" = "1" ] || [ "$ACTIVE_BLOCK_MODE" = "1" ]; then
     SHOULD_BLOCK=1
 fi

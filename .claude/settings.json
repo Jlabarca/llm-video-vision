@@ -12,50 +12,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "pwsh -NoProfile -File bin/check-impl-phase.ps1"
-          },
-          {
-            "type": "command",
-            "command": "pwsh -NoProfile -File bin/tdd-test-gate.ps1"
-          }
-        ]
-      },
-      {
-        "matcher": "Bash",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "pwsh -NoProfile -File bin/init-guard.ps1"
-          }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "pwsh -NoProfile -File bin/audit-logbook.ps1"
-          }
-        ]
-      }
-    ],
-    "UserPromptSubmit": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "pwsh -NoProfile -File bin/state-prime.ps1"
-          }
-        ]
-      }
-    ],
-    "PreCompact": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "pwsh -NoProfile -File bin/precompact-handoff.ps1"
+            "command": "pwsh -NoProfile -File \"$CLAUDE_PROJECT_DIR/bin/tdd-test-gate.ps1\""
           }
         ]
       }
@@ -65,17 +22,18 @@
         "hooks": [
           {
             "type": "command",
-            "command": "pwsh -NoProfile -File bin/session-reload-skills.ps1"
+            "command": "pwsh -NoProfile -File \"$CLAUDE_PROJECT_DIR/bin/orkest-startup.ps1\" -Harness claude-code"
           }
         ]
       }
     ],
-    "SessionEnd": [
+    "PostToolUse": [
       {
+        "matcher": "Edit|Write",
         "hooks": [
           {
             "type": "command",
-            "command": "pwsh -NoProfile -File bin/declare-session-state.ps1"
+            "command": "pwsh -NoProfile -File \"$CLAUDE_PROJECT_DIR/bin/session-fingerprint.ps1\""
           }
         ]
       }

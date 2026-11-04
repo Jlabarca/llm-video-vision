@@ -1,4 +1,13 @@
 #!/usr/bin/env bash
+
+# One-release legacy environment fallback.
+export ORKEST_GRADUATED="${ORKEST_GRADUATED:-${GHOSTDEV_GRADUATED:-}}"
+export ORKEST_HOOK_BLOCK="${ORKEST_HOOK_BLOCK:-${GHOSTDEV_HOOK_BLOCK:-}}"
+export ORKEST_SESSION_ID="${ORKEST_SESSION_ID:-${GHOSTDEV_SESSION_ID:-}}"
+export ORKEST_TDD_BASE_REF="${ORKEST_TDD_BASE_REF:-${GHOSTDEV_TDD_BASE_REF:-}}"
+export ORKEST_TDD_DIFF_FILE="${ORKEST_TDD_DIFF_FILE:-${GHOSTDEV_TDD_DIFF_FILE:-}}"
+export ORKEST_TDD_PENDING_DIFF="${ORKEST_TDD_PENDING_DIFF:-${GHOSTDEV_TDD_PENDING_DIFF:-}}"
+export ORKEST_TDD_TARGET="${ORKEST_TDD_TARGET:-${GHOSTDEV_TDD_TARGET:-}}"
 # bin/tdd-test-gate.sh — POSIX parity port of tdd-test-gate.ps1.
 # Same exit contract: 0 allow, 1 warn (stderr, tool proceeds), 2 block (tool refused).
 # Contract: bin/fixtures/tdd-gate/README.md. Policy: docs/research/hooks-policy.md.
@@ -9,10 +18,10 @@ LOG_DIR="$REPO_ROOT/logs/hooks"
 LOG_FILE="$LOG_DIR/$(date +%Y-%m-%d).log"
 log() { [ -d "$LOG_DIR" ] && printf '%s tdd-test-gate PreToolUse %s %s\n' "$(date -Iseconds 2>/dev/null || date)" "$1" "$2" >>"$LOG_FILE" 2>/dev/null; return 0; }
 
-# 1. Target path: GHOSTDEV_TDD_TARGET or stdin JSON (.tool_input.file_path).
+# 1. Target path: ORKEST_TDD_TARGET or stdin JSON (.tool_input.file_path).
 #    Also capture session_id for graduated enforcement (step 6).
-TARGET="${GHOSTDEV_TDD_TARGET:-}"
-SESSION_ID="${GHOSTDEV_SESSION_ID:-}"
+TARGET="${ORKEST_TDD_TARGET:-}"
+SESSION_ID="${ORKEST_SESSION_ID:-}"
 if [ -z "$TARGET" ]; then
   RAW="$(cat 2>/dev/null || true)"
   TARGET="$(printf '%s' "$RAW" | grep -o '"file_path"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | sed 's/.*"file_path"[[:space:]]*:[[:space:]]*"//; s/"$//')"
@@ -33,12 +42,13 @@ if [ "$IS_CODE" -ne 1 ] || [ "$IS_TEST" -eq 1 ]; then log noop "non-impl: $TARGE
 
 # 3. Active-IMPL gate (OQ1 proxy). Skipped in test mode (explicit diff file).
 BLOCK_IMPL=0
-if [ -z "${GHOSTDEV_TDD_DIFF_FILE:-}" ]; then
+if [ -z "${ORKEST_TDD_DIFF_FILE:-}" ]; then
   ACTIVE=""
-  for d in docs; do
+  for d in docs docs/orkest; do
     [ -d "$REPO_ROOT/$d" ] || continue
-    for f in "$REPO_ROOT/$d"/*-IMPL.md; do
+    for f in "$REPO_ROOT/$d"/*.md; do
       [ -f "$f" ] || continue
+      case "$d:$f" in docs:*-IMPL.md|docs/orkest:*-ORK.md|docs/orkest:*.imp.md) ;; *) continue ;; esac
       if grep -Eq '^- \[ \]' "$f"; then
         ACTIVE="$f"
         grep -Eq '^>[[:space:]]*block-mode:[[:space:]]*true[[:space:]]*$' "$f" && BLOCK_IMPL=1
@@ -50,12 +60,18 @@ if [ -z "${GHOSTDEV_TDD_DIFF_FILE:-}" ]; then
   [ -z "$ACTIVE" ] && { log noop 'no active IMPL phase'; exit 0; }
 fi
 
-# 4. Session diff: explicit file (tests) or git diff since base (HEAD, or GHOSTDEV_TDD_BASE_REF).
-if [ -n "${GHOSTDEV_TDD_DIFF_FILE:-}" ] && [ -f "${GHOSTDEV_TDD_DIFF_FILE}" ]; then
-  DIFF="$(cat "$GHOSTDEV_TDD_DIFF_FILE")"
+# 4. Session diff: explicit file (tests) or git diff since base (HEAD, or ORKEST_TDD_BASE_REF).
+if [ -n "${ORKEST_TDD_DIFF_FILE:-}" ] && [ -f "${ORKEST_TDD_DIFF_FILE}" ]; then
+  DIFF="$(cat "$ORKEST_TDD_DIFF_FILE")"
 else
-  BASE="${GHOSTDEV_TDD_BASE_REF:-HEAD}"
+  BASE="${ORKEST_TDD_BASE_REF:-HEAD}"
   DIFF="$(cd "$REPO_ROOT" && { git diff "$BASE" 2>/dev/null; git diff --cached 2>/dev/null; })"
+fi
+# A multi-file engine patch (Codex apply_patch) that adds the test alongside the code
+# satisfies test-first: bin/ghostdev-hooks.py hands its added lines over here.
+if [ -n "${ORKEST_TDD_PENDING_DIFF:-}" ] && [ -f "${ORKEST_TDD_PENDING_DIFF}" ]; then
+  DIFF="$DIFF
+$(cat "$ORKEST_TDD_PENDING_DIFF")"
 fi
 
 # 5. New test symbol on an added (+) line?
@@ -64,12 +80,15 @@ printf '%s\n' "$DIFF" | grep -E '^\+' | grep -Ev '^\+\+\+' | grep -Eq '(\bit\(|\
 if [ "$HAS_TEST" -eq 1 ]; then log allow "$TARGET (test symbol present)"; exit 0; fi
 
 # 6. Violation — warn (1) or block (2). Explicit env/block-mode blocks immediately;
-#    graduated enforcement (opt-in: GHOSTDEV_GRADUATED=1) warns the first violation this
+#    graduated enforcement (opt-in: ORKEST_GRADUATED=1) warns the first violation this
 #    SESSION and blocks repeats (§6.4 warn-fatigue fix).
 MSG="[tdd-gate] $TARGET - no new test symbol in the session diff. Test-first not satisfied: add a failing test (Red), then the implementation (Green)."
 EXPLICIT=0
+if [ "${ORKEST_HOOK_BLOCK:-}" = "1" ] || [ "${GHOST_HARNESS_HOOK_BLOCK:-}" = "1" ] || [ "${MAREMOTO_METHOD_HOOK_BLOCK:-}" = "1" ] || [ "$BLOCK_IMPL" -eq 1 ]; then
+  EXPLICIT=1
+fi
 REPEAT=0
-if [ "${GHOSTDEV_GRADUATED:-}" = "1" ] && [ "$EXPLICIT" -eq 0 ]; then
+if [ "${ORKEST_GRADUATED:-}" = "1" ] && [ "$EXPLICIT" -eq 0 ]; then
   mkdir -p "$LOG_DIR" 2>/dev/null || true
   SAFE_SID="$(printf '%s' "$SESSION_ID" | tr -c 'A-Za-z0-9_.-' '_')"
   COUNT_FILE="$LOG_DIR/tdd-violations-$SAFE_SID.count"

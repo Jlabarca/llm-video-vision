@@ -28,14 +28,18 @@ param(
     [string]$Repo,
     [string]$Prefix
 )
+# One-release process-local legacy environment fallback.
+if (-not $env:ORKEST_AGENT_BRANCH_PREFIX) { $env:ORKEST_AGENT_BRANCH_PREFIX = $env:GHOSTDEV_AGENT_BRANCH_PREFIX }
+if (-not $env:ORKEST_BRANCH_REAPER_REPO) { $env:ORKEST_BRANCH_REAPER_REPO = $env:GHOSTDEV_BRANCH_REAPER_REPO }
+
 
 $ErrorActionPreference = 'Stop'
 if (-not $Repo) {
-    $Repo = $env:GHOSTDEV_BRANCH_REAPER_REPO
+    $Repo = $env:ORKEST_BRANCH_REAPER_REPO
     if (-not $Repo) { $Repo = (Resolve-Path "$PSScriptRoot/..").Path }
 }
 if (-not $Prefix) {
-    $Prefix = $env:GHOSTDEV_AGENT_BRANCH_PREFIX
+    $Prefix = $env:ORKEST_AGENT_BRANCH_PREFIX
     if (-not $Prefix) { $Prefix = 'ghostdev/' }
 }
 

@@ -35,6 +35,20 @@ REFERENCE_SECTIONS = ("Overview", "Architecture", "Key Files", "API Surface",
                       "Usage Guide", "Caveats", "Related Docs")
 VERIFY_KIND = "loop.verify"
 
+# A tracker with every box ticked can still say, in its own status line, "Do not promote" or
+# "promotion is blocked" -- a checkbox-only gate would promote it anyway. Deliberately a short,
+# explicit list rather than a fuzzy proximity match: the point is to catch the author's own clear
+# words, not to raise false blocks on unrelated prose that mentions both words.
+#
+# The methrep adapter measures the same fact (ImplParser.DoNotPromotePatterns in
+# tools/represent-adapter/Parsing.cs) so the readiness chip agrees with this gate. Edit both lists
+# together; tools/test_promote_check_phrases.py fails when they differ.
+BLOCK_PHRASES = tuple(re.compile(p) for p in (
+    r"(?i)\bdo not promote\b",
+    r"(?i)\bpromotion (?:is |remains |stays )?blocked\b",
+    r"(?i)\bnot (?:yet )?ready (?:for|to) promot",
+))
+
 # ── tiny helpers ────────────────────────────────────────────────────────────────
 
 
@@ -164,19 +178,57 @@ def verify_verdict(payload, head_commit):
 # ── the six checks ──────────────────────────────────────────────────────────────
 
 
-def promote_check(repo_root, feature):
+def promote_check(repo_root, feature, verify_payload=None):
     """Rows of (level, text); level in ok|warn|block|note. Pure over the filesystem + rail."""
     repo_root = Path(repo_root)
     rows = []
     docs = repo_root / "docs"
-    impl = docs / ("%s-IMPL.md" % feature)
+    if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]*', feature):
+        return [('block', 'Invalid tracker identity or description')]
+    # The module ships beside this script; legacy-only checkers remain standalone.
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from orkest_core import ID, KEY_FILE, parse_tracker, read_key, same_id, tracker_key, tracker_stem, tracker_suffix
+    except ImportError:
+        live = []
+    else:
+        live = [p for p in sorted((docs / 'orkest').glob('*.md')) if tracker_suffix(p.name) in ('-ORK.md', '.imp.md')]
+    candidates = [p for p in [docs / (feature + '-IMPL.md'), *live]
+                  if p.is_file() and (p.parent == docs or tracker_key(p.name) == feature.casefold())]
+    # An id-shaped query matches frontmatter ids (a legacy ORK id and its keyed alias are one
+    # tracker); a description that merely looks like an id still resolves by name.
+    if live and re.fullmatch(ID, feature.upper()):
+        key_path = repo_root / KEY_FILE
+        try:
+            key = read_key(key_path.read_text(encoding='utf-8')) if key_path.is_file() else None
+        except ValueError as error:
+            return [('block', str(error))]
+        by_id = []
+        for p in live:
+            front = re.search(r'(?m)^id:\s*[\'\"]?(' + ID + r')[\'\"]?\s*$', p.read_text(encoding='utf-8'))
+            if front and same_id(feature, front.group(1), key):
+                by_id.append(p)
+        candidates = by_id or candidates
+    if not candidates:
+        return [('block', 'docs/%s-IMPL.md does not exist; no matching live ORK tracker' % feature)]
+    if len(candidates) != 1:
+        return [('block', 'Tracker ambiguous across old/new layouts: ' + feature)]
+    impl = candidates[0]
 
     # 1 -- the tracker exists
     if not impl.exists():
         rows.append(("block", "docs/%s-IMPL.md does not exist" % feature))
         return rows
     text = impl.read_text(encoding="utf-8", errors="replace")
+    if impl.parent != docs:
+        parsed = parse_tracker(text, impl.relative_to(repo_root).as_posix())
+        if parsed['errors']:
+            return [('block', 'Invalid ORK tracker: ' + '; '.join(parsed['errors']))]
+        feature = tracker_stem(impl.name)
     rows.append(("ok", "%s exists" % impl.name))
+    if re.search(r'(?im)^>\s*do-not-promote\b', text):
+        rows.append(('block', 'Author do-not-promote marker is present'))
 
     # 2 -- every checklist box ticked
     unchecked = re.findall(r"(?m)^\s*- \[ \]\s*\**([A-Za-z0-9.-]+)", md_section(text, "Checklist"))
@@ -186,6 +238,17 @@ def promote_check(repo_root, feature):
                         " ..." if len(unchecked) > 6 else "")))
     else:
         rows.append(("ok", "all checklist boxes checked"))
+
+    # 2b -- an all-checked checklist does not override the doc's own prose saying not to promote.
+    #       Scans the whole document: the contradiction lives in a status line or header, not
+    #       in the checklist itself.
+    hit = next((m for p in BLOCK_PHRASES if (m := p.search(text))), None)
+    if hit:
+        snippet = text[max(0, hit.start() - 30):hit.end() + 30].strip().replace("\n", " ")
+        rows.append(("block", "doc text contradicts the checklist: \"...%s...\" -- "
+                              "a human needs to read this before promoting" % snippet))
+    else:
+        rows.append(("ok", "no doc text contradicting promotion"))
 
     # 3 -- no open Known Bugs
     bugs = open_bugs(md_section(text, "Known Bugs"))
@@ -222,7 +285,7 @@ def promote_check(repo_root, feature):
     #      or carries a `tests-deferred:` waiver, owes nothing.
     deferred = re.search(r"(?m)^>\s*tests-deferred:\s*(.+)$", text)
     tiers = sorted(set(re.findall(r"verify:\s*(unit|integration|e2e)\b", text)))
-    payload, rail_exists = read_verify(repo_root, feature)
+    payload, rail_exists = ((verify_payload, True) if verify_payload is not None else read_verify(repo_root, feature))
     status, detail = verify_verdict(payload, git_head(repo_root))
     if not rail_exists:
         # OQ-3: no rail is an ABSENT RECORD, not a failed test. It cannot block, or every
@@ -269,7 +332,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(
         description="The six /promote-impl pre-conditions (DOCS-PROTOCOL Rule 19).")
     ap.add_argument("--suite", required=True,
-                    help="FEATURE stem, i.e. docs/{FEATURE}-IMPL.md")
+                    help="Legacy feature stem, ORK description, or exact ORK id")
     ap.add_argument("--repo", default=".", help="repo root (default: cwd)")
     ap.add_argument("--json", action="store_true", help="emit rows as JSON")
     args = ap.parse_args(argv)

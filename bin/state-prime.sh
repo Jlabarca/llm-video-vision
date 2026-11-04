@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+
+# One-release legacy environment fallback.
+export ORKEST_EXTRA_CAPABILITY_ROOTS="${ORKEST_EXTRA_CAPABILITY_ROOTS:-${GHOSTDEV_EXTRA_CAPABILITY_ROOTS:-}}"
 # bin/state-prime.sh
 # UserPromptSubmit hook.
 # Reads the user prompt from stdin; if it mentions a phase ID like AUTH.4.2,
@@ -47,11 +50,11 @@ if echo "$PROMPT" | grep -qiE '\b(redesign|design doc|research doc|bootstrap-imp
         log_hook inject "design-prompt -> CAPABILITIES.md missing hint"
     fi
     # GDC.4.1 — fleet scope: sibling repos' capability indexes, from
-    # GHOSTDEV_EXTRA_CAPABILITY_ROOTS (semicolon-separated roots; statusline precedent).
-    if [ -n "${GHOSTDEV_EXTRA_CAPABILITY_ROOTS:-}" ]; then
+    # ORKEST_EXTRA_CAPABILITY_ROOTS (semicolon-separated roots; statusline precedent).
+    if [ -n "${ORKEST_EXTRA_CAPABILITY_ROOTS:-}" ]; then
         found=""
         OLD_IFS="$IFS"; IFS=';'
-        for r in $GHOSTDEV_EXTRA_CAPABILITY_ROOTS; do
+        for r in $ORKEST_EXTRA_CAPABILITY_ROOTS; do
             r=$(echo "$r" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//; s|/$||')
             [ -n "$r" ] || continue
             if [ -f "$r/docs/CAPABILITIES.md" ]; then
@@ -83,25 +86,28 @@ if [ ! -d "$IMPL_DIR" ]; then
 fi
 
 MATCHED_IMPL=""
-for impl in "$IMPL_DIR"/*-IMPL.md; do
+for impl in "$IMPL_DIR"/*-IMPL.md "$IMPL_DIR"/orkest/*-ORK.md "$IMPL_DIR"/orkest/*.imp.md; do
     [ -f "$impl" ] || continue
     base=$(basename "$impl" .md)
-    stem="${base%-IMPL}"
-    # Match: stem == prefix, stem starts with prefix, or prefix starts with stem's first 4 chars
-    stem_prefix="${stem:0:4}"
-    if [ "$stem" = "$PREFIX" ] || [[ "$stem" == "$PREFIX"* ]] || [[ "$PREFIX" == "$stem_prefix"* ]]; then
-        MATCHED_IMPL=$(basename "$impl")
+    stem="${base%-IMPL}"; stem="${stem%-ORK}"
+    # <topic>.imp.md trackers spell the uppercase description in lowercase.
+    case "$base" in *.imp) stem=$(printf '%s' "${base%.imp}" | tr '[:lower:]' '[:upper:]') ;; esac
+    # A tracker owns the phase when it lists it, is named for it, or its name begins with the phase's
+    # word (METH -> METHODOLOGY). A shared four-character stem is NOT enough: every GHOST* phase
+    # would collide with whichever GHOST* tracker sorts first.
+    if grep -Eq "^- \[[ x]\][[:space:]]+\*{0,2}${PREFIX}\." "$impl" || [ "$stem" = "$PREFIX" ] || [[ "$stem" == "$PREFIX"* ]]; then
+        MATCHED_IMPL="${impl#"$IMPL_DIR"/}"
         break
     fi
 done
 
 if [ -z "$MATCHED_IMPL" ]; then
     # Fallback — any IMPL whose name contains the prefix as a token
-    for impl in "$IMPL_DIR"/*-IMPL.md; do
+    for impl in "$IMPL_DIR"/*-IMPL.md "$IMPL_DIR"/orkest/*-ORK.md "$IMPL_DIR"/orkest/*.imp.md; do
         [ -f "$impl" ] || continue
         name=$(basename "$impl")
         if echo "$name" | grep -qE "(^|[-_])${PREFIX}([-_]|\.|\$)"; then
-            MATCHED_IMPL="$name"
+            MATCHED_IMPL="${impl#"$IMPL_DIR"/}"
             break
         fi
     done

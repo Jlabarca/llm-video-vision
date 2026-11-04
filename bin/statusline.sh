@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+
+# One-release legacy environment fallback.
+export ORKEST_EXTRA_IMPL_ROOTS="${ORKEST_EXTRA_IMPL_ROOTS:-${GHOSTDEV_EXTRA_IMPL_ROOTS:-}}"
 # bin/statusline.sh
 # Custom statusLine command (POSIX bash port of statusline.ps1).
 # Outputs a single line: `phase: AUTH.2.1` (or empty if no active IMPL phase).
@@ -19,10 +22,10 @@ if [ ! -d "$REPO_ROOT" ]; then
 fi
 
 # Build the find expression: skip excluded dirs, then *-IMPL.md files
-# Out-of-tree IMPLs via $GHOSTDEV_EXTRA_IMPL_ROOTS (semicolon-separated;
+# Out-of-tree IMPLs via $ORKEST_EXTRA_IMPL_ROOTS (semicolon-separated;
 # GHOST_HARNESS_*/MAREMOTO_METHOD_* honored as legacy fallbacks)
 ROOTS=("$REPO_ROOT")
-EXTRA_ROOTS="${GHOSTDEV_EXTRA_IMPL_ROOTS:-${GHOST_HARNESS_EXTRA_IMPL_ROOTS:-${MAREMOTO_METHOD_EXTRA_IMPL_ROOTS:-}}}"
+EXTRA_ROOTS="${ORKEST_EXTRA_IMPL_ROOTS:-${GHOST_HARNESS_EXTRA_IMPL_ROOTS:-${MAREMOTO_METHOD_EXTRA_IMPL_ROOTS:-}}}"
 if [ -n "$EXTRA_ROOTS" ]; then
     IFS=';' read -ra EXTRA <<< "$EXTRA_ROOTS"
     for extra in "${EXTRA[@]}"; do
@@ -40,8 +43,8 @@ trap 'rm -f "$TMPFILE"' EXIT
 
 for root in "${ROOTS[@]}"; do
     find "$root" \
-        \( -path '*/node_modules' -o -path '*/bin' -o -path '*/obj' -o -path '*/.git' -o -path '*/.idea' -o -path '*/impl/planned' \) -prune -o \
-        -type f -name '*-IMPL.md' -print 2>/dev/null | while read -r f; do
+        \( -path '*/node_modules' -o -path '*/bin' -o -path '*/obj' -o -path '*/.git' -o -path '*/.idea' -o -path '*/impl' -o -path '*/orkest/done' -o -path '*/orkest/planned' -o -path '*/orkest/parked' \) -prune -o \
+        -type f \( -name '*-IMPL.md' -o -name '*-ORK.md' -o -name '*.imp.md' \) -print 2>/dev/null | while read -r f; do
         mtime=$(stat -c '%Y' "$f" 2>/dev/null || stat -f '%m' "$f" 2>/dev/null)
         if [ -n "$mtime" ]; then
             echo "$mtime|$f" >> "$TMPFILE"
