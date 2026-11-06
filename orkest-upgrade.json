@@ -1485,15 +1485,15 @@
     "bin/orkest-hooks.sh": "fdf2cfe2dd8b636527f145492f2f3732ec1d0ba7d66fbd69d4a9afb1b4713e28",
     "bin/orkest-init.ps1": "d386a7f61cdf5d0934e99c69dcd22cd4445bb6cbd1ebac892ef68be458b65e46",
     "bin/orkest-init.sh": "cdfff4e6f8123e33e43bc50dc1b0231d022c3e75d0aae5388b524958b0cb65ab",
-    "bin/orkest-migrate.py": "6a8b203b39cbacb40f1dc7c15d13e94b282f43588233eebfa08c3550108a2dc4",
+    "bin/orkest-migrate.py": "e1f2575da91966f45117ed0886418696701bc2d08cad59a2947754d2fe2dc57e",
     "bin/orkest-startup.ps1": "5a22b3c6311903924eac09dad487fb3d40833aaa258e4fa7b46aecf3696a8355",
     "bin/orkest-startup.py": "b05f247c5d12f2bd531ab9db4c1c6bb3324461dbb3b4305f673e48db93d17be1",
     "bin/orkest-startup.sh": "520d0832f272693cde54ca8305e523e17424c1dade69db2edc742c993a38f57d",
-    "bin/orkest.py": "234976705b673d2bb6eb14c82e213aa390b15160e03566e23007841fa689a717",
+    "bin/orkest.py": "79808fe7fd36be2529cc3d7c6aa36809af53ada05260836166e570b721b178f2",
     "bin/orkest_budget.py": "ee5cd7402eff9154d796f31304a17515d6f37c7e3272e67d53cc2b1a226249d3",
-    "bin/orkest_core.py": "1038ecdc1addd8d9d4f7bc911a0e222fb5a9808d6aab92652f4879c73ac00e13",
-    "bin/orkest_doctor.py": "3bd4a580d8a818d8d60fb5f52b41348f96661657521d125951f056df656e5066",
-    "bin/orkest_upgrade.py": "ff710b421400ea082f9bad1ebff6cde6433dbb72d26cd08adc1ea0015d9d25a0",
+    "bin/orkest_core.py": "a87a0bc51fab649383f565e3b5258393ca0417ede157b98112bb6180e08f9f0b",
+    "bin/orkest_doctor.py": "824657f12b1b131d280d35a9d8ab526de809fb9e5b91622ba9fffa642c94a121",
+    "bin/orkest_upgrade.py": "17048cbd77d6793a64a26fb1e7992267ecfeaa836d98be0fbc99361e1887bdb1",
     "bin/precompact-handoff.ps1": "95bf6ed17b7060a19c3d52f75f142af9e7ca0ee1d3bfabc2a099c1bb460a62b8",
     "bin/precompact-handoff.sh": "d8015585a982ce10c1bff0d356b2dc749ad8c4605d0ce6b59cf113c216f2fb7c",
     "bin/promote-check.py": "52a33692d9e69b4b2887fe74a39b93b0b911003345df850000816d8f0fcf7a46",
@@ -1512,35 +1512,35 @@
     "bin/workflow-git.py": "ae1ef4afbf887904c7848f04a9fde7bb50ef1ac15a66dcf3d965d35325c31d4f",
     "orkest-budget.json": "58d046f6f59c102fd7deacad2a8ca7318ca9699177ff29db0abf5c285f0d2284",
     "orkest-compatibility.json": "dcec43630ab5aa50574580fef305b6f67820685c4ba9e788938effa38ad43a52",
-    "orkest-native-acceptance.json": "f7db3d559b9395c8c4784b1699caa4c4cdc2d974be8aa059514f876c29849365"
+    "orkest-native-acceptance.json": "a38efad87f4b2a5e23f5b9fd249bc363e1d0b54c65c47afd3f5ee965f23a4e8f"
   },
-  "minimum": "v0.1-440",
+  "minimum": "v0.1-442",
   "native_acceptance": {
     "claude-code": {
       "bundle": "orkest-native-acceptance.json",
-      "receipt_sha256": "6044e8a84fff4fc0dab9fd9e7c24e4d550e38bb805a947cf2716e2f707593dc1",
-      "sha256": "f7db3d559b9395c8c4784b1699caa4c4cdc2d974be8aa059514f876c29849365",
-      "source_commit": "3e84d3d77491d157076c2aa02eee43fa133355f9"
+      "receipt_sha256": "46017dfa9f9cfd95853c22f984a2719755dbd3cb3cd2a1b98473c7b47ec5c0be",
+      "sha256": "a38efad87f4b2a5e23f5b9fd249bc363e1d0b54c65c47afd3f5ee965f23a4e8f",
+      "source_commit": "3a27cb5735be02f95e99666379df373dd82df086"
     },
     "codex": {
       "bundle": "orkest-native-acceptance.json",
-      "receipt_sha256": "84d7877b643b0af1a712440ba67401914b35cd89d04057a6347181a2cf5e616f",
-      "sha256": "f7db3d559b9395c8c4784b1699caa4c4cdc2d974be8aa059514f876c29849365",
-      "source_commit": "3e84d3d77491d157076c2aa02eee43fa133355f9"
+      "receipt_sha256": "ff321fbd56441d0d177bd91f9d528594f0c2caed71131443b0c78b34f7a63ce0",
+      "sha256": "a38efad87f4b2a5e23f5b9fd249bc363e1d0b54c65c47afd3f5ee965f23a4e8f",
+      "source_commit": "3a27cb5735be02f95e99666379df373dd82df086"
     },
     "grok": {
       "bundle": "orkest-native-acceptance.json",
-      "receipt_sha256": "4eafde88c5354cff6e78b7ccc7e4eecf803d3ccd53d0f7a7c334c9bcbf5c5382",
-      "sha256": "f7db3d559b9395c8c4784b1699caa4c4cdc2d974be8aa059514f876c29849365",
-      "source_commit": "3e84d3d77491d157076c2aa02eee43fa133355f9"
+      "receipt_sha256": "fe73f7fc3faff0475e723a89a02d854653966525577484737210c23587903855",
+      "sha256": "a38efad87f4b2a5e23f5b9fd249bc363e1d0b54c65c47afd3f5ee965f23a4e8f",
+      "source_commit": "3a27cb5735be02f95e99666379df373dd82df086"
     }
   },
   "ready": true,
-  "release": "v0.1-440",
+  "release": "v0.1-442",
   "schema": 1,
   "seeds": {
     "AGENTS.md": "aeee663d151d468620ecdca0b7187b1d246a08b9a6725a1708c4a1afeea83fc1",
-    "CLAUDE.md": "040e30bfed25ef30cf76075d201f7d57aa258bfd5897a23208c53cece438dbf3",
+    "CLAUDE.md": "9b59a3f23c0cb2746d2dfc6a1ffce857bcd52931078d19ef83ae0b22ce5d1099",
     "README.md": "aa7692e8c4e54d66b429ada132e4b17bf015d4e83352eb5ac567eef969dd58c1",
     "docs/BACKLOG.md": "6312c87096de36d28c301f7aadf3361bfbd3b730885d5f432b319a167995df66",
     "docs/CONTEXT.md": "018f7fd67b764d67e56e79acf566bc76e2a773483e91990b441e0a53c41ae67f",

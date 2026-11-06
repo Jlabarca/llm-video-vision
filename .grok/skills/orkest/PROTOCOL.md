@@ -89,14 +89,24 @@ build exists. External status, vendor doctor and clean Git are not test evidence
 
 One session owns the worktree index and structural tracker sections. Acquire
 the shared lock with actual session/target/branch; check cross-tracker exclusions
-and scheduler arming before edits. Another writer, age or advanced HEAD never
-authorizes lock theft. Recover only an explicitly established inactive owner.
+and scheduler arming before edits. Another writer or an advanced HEAD never
+authorizes lock theft. The run lock carries the owner's host and a heartbeat that
+every owned step refreshes; a lock on this host idle past ORKEST_LOCK_STALE_HOURS
+(default 8) is abandoned and the next write recovers it, recording whose it was in
+.git/orkest/recovered-locks.log. A younger lock, or one from another host, is waited
+for; `orkest.py recover-lock` lists them and `--confirm-inactive` removes them once the
+operator knows the owner is gone. A tracker lock guards only its own tracker.
 Append-only bug/history notes may coexist without rewriting structural state.
 Concurrent editing workers require isolated worktrees; the coordinator owns
 integration. Release only the caller's lock on exit.
 
 Use develop/development only when it exists and is not behind the default
-branch; otherwise use the default. Report stale branches. A skill never performs
+branch; otherwise use the default. A project may declare its own layout in
+`.orkest/branches.json` (`{"schema":1,"integration":"develop","also":["codex/*"]}`):
+`integration` overrides the inference, and `also` lists globs of further long-lived
+working branches. Attended runs and Update accept the integration branch or a
+declared one and refuse any other; unattended runs still keep their own branch.
+A malformed layout fails closed and `doctor` reports it. Report stale branches. A skill never performs
 the release merge back to default. Branch cleanup requires old, zero-ahead,
 no-worktree graph proof and `git branch -d`; patch-equivalent class C is a report
 for a person, never deletion proof. Keep unmerged/young/in-use branches.

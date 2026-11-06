@@ -317,6 +317,17 @@ def promotion_facts(repo, template, trackers, runtime, findings):
     return candidates
 
 
+def policy_facts(repo, runtime, findings):
+    """A malformed or unknown branch layout is reported here, before Update or a run refuses on it."""
+    try:
+        runtime.integration_branch(repo)
+    except ValueError as error:
+        if runtime.BRANCH_FILE in str(error):
+            findings.append(finding('branch-policy-invalid', runtime.BRANCH_FILE, str(error)))
+            return
+        # Without a declared layout, an unknown inferred default is not a policy problem.
+
+
 def branch_facts(repo, template, runtime, findings):
     names = git_read(repo, 'for-each-ref', '--format=%(refname:short)', 'refs/heads').splitlines()
     configured = os.environ.get('ORKEST_AGENT_BRANCH_PREFIX') or os.environ.get('GHOSTDEV_AGENT_BRANCH_PREFIX')
@@ -625,6 +636,7 @@ def run(repo, options, runtime):
     hooks = collect('hook-check-unavailable', lambda: hook_facts(repo, template, runtime, findings), {})
     promotions = collect('promotion-check-unavailable', lambda: promotion_facts(repo, template, trackers, runtime, findings), [])
     branches = collect('branch-check-unavailable', lambda: branch_facts(repo, template, runtime, findings), [])
+    policy_facts(repo, runtime, findings)
     consumers = collect('consumer-registration-invalid', lambda: runtime.consumer_readiness(repo),
                         dict(ready=False, reason='Consumer registration cannot be read'))
     sessions = session_facts(repo, options, runtime, findings)

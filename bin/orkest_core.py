@@ -1,5 +1,7 @@
 """Pure ORK tracker contracts. Filesystem and Git observations come from callers."""
 import copy
+import fnmatch
+import json
 import re
 from pathlib import PurePosixPath
 
@@ -17,6 +19,42 @@ TRACKER_SUFFIXES = ('.imp.md', '-ORK.md', '-IMPL.md')
 WRITE_SUFFIX = TRACKER_SUFFIXES[0]
 # Consumers must certify this before a migration may write WRITE_SUFFIX trackers.
 WRITE_CAPABILITY = 'imp-layout-v1'
+# Optional per-project branch layout: {"schema": 1, "integration": "develop", "also": ["codex/*"]}.
+BRANCH_FILE = '.orkest/branches.json'
+BRANCH_KEYS = ('schema', 'integration', 'also')
+
+
+def parse_branch_policy(text):
+    """Validate the optional branch layout. None (no file) keeps the inferred default."""
+    if text is None:
+        return dict(integration=None, also=[])
+
+    def bad(why):
+        return ValueError('%s: %s' % (BRANCH_FILE, why))
+
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise bad('not valid JSON')
+    if not isinstance(data, dict):
+        raise bad('must be a JSON object')
+    if type(data.get('schema')) is not int or data['schema'] != 1:
+        raise bad('schema must be 1')
+    extra = sorted(set(data) - set(BRANCH_KEYS))
+    if extra:
+        raise bad('unknown key ' + ', '.join(extra))
+    integration = data.get('integration')
+    if integration is not None and (not isinstance(integration, str) or not integration.strip()):
+        raise bad('integration must be a branch name')
+    also = data.get('also', [])
+    if not isinstance(also, list) or any(not isinstance(item, str) or not item.strip() for item in also):
+        raise bad('also must be a list of branch name globs')
+    return dict(integration=integration.strip() if integration else None, also=[item.strip() for item in also])
+
+
+def branch_allowed(branch, integration, policy):
+    """True on the integration branch or on a declared long-lived working branch."""
+    return branch == integration or any(fnmatch.fnmatchcase(branch, glob) for glob in policy['also'])
 
 
 def tracker_suffix(path):
