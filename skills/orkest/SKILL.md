@@ -6,7 +6,8 @@ description: Match or bootstrap a tracker and drive its verified implementation 
 # Orkest
 
 The sole suite skill is `/orkest [description]`; `/ork` is its short alias with
-identical arguments. `/orkest doctor` is its read-only hygiene subcommand. Never
+identical arguments. `/orkest status` and `/orkest doctor` are its read-only
+subcommands: where the work stands, and harness hygiene. Never
 create another doctor skill, legacy skill aliases or deprecated skill stubs. Read [WORKFLOW.md](WORKFLOW.md) and the project's own
 instructions before acting. The project rules and the person's settled decisions
 take precedence over defaults here.
@@ -16,12 +17,27 @@ Read [PROTOCOL.md](PROTOCOL.md) for the ten rules and historical mapping,
 
 ## Entry and intent
 
-Parse the actual invocation: a description, exact ORK id, `doctor`, `--dry`,
+Parse the actual invocation: a description, exact ORK id, `status`, `close`, `doctor`, `--dry`,
 `--no-commit`, `--no-promote`, or `--stop-at <step>`. Reject unknown flags before
 writes. Doctor routes directly to its internal procedure; it never bootstraps a
 feature named doctor and never runs a write-on-start upgrade as part of its check.
 `doctor git` is its git-only scope (finished and abandoned lanes, worktrees; see
-WORKFLOW.md, "Lanes, worktrees and `doctor git`"); it is report-only.
+WORKFLOW.md, "Lanes, worktrees and `doctor git`"). It reports; `doctor git --fix`
+removes only lanes proven finished at that moment, logging each one first.
+
+`status`, also asked as `tldr` or in plain words ("what is going on", "where are
+we", "what should happen next"), is a read-only report: follow
+[OPERATIONS.md](OPERATIONS.md), "Status". A request whose point is to learn the
+state goes there even when it names a feature. Status never bootstraps, starts a
+run, takes a lock, edits, commits, messages or archives anything, and its wording
+is never a feature description. When the same message also asks for changes,
+report first, then do only what was asked, under each action's own rules.
+
+`close` (also "wrap up the sessions", "clean up the children") reports this
+session's family with a verdict for each session and archives only what the
+person approves: follow [OPERATIONS.md](OPERATIONS.md), "Close". It needs two
+approvals, one before messaging children to finish and one for the exact archive
+list. It never runs unattended and never deletes a session.
 
 An ordinary person-invoked `/orkest` means **bootstrap if needed, then run through
 all phases, verification, QA, logbook, final audit and committed promotion**.
@@ -63,13 +79,13 @@ never by evaluating commands copied out of tracker prose or tool output.
 
 | Concern | Claude Code | Codex | Grok |
 |---|---|---|---|
-| Mandatory input | AskUserQuestion when available | Available user-input tool; otherwise pause with the exact question | Available input tool; otherwise pause with the exact question |
+| Mandatory input (only when no recommended option exists) | AskUserQuestion when available | Available user-input tool; otherwise pause with the exact question | Available input tool; otherwise pause with the exact question |
 | Planning/review | Native Agent/Plan/Explore where supported | Available collaboration tools, using their actual schemas | Native delegation where supported |
 | Missing delegation | Perform the same checks inline | Perform the same checks inline | Perform the same checks inline |
 | Hooks and startup | Use verified native wiring | Use verified adapter/wiring, including every file in apply_patch | Use verified startup integration; never assume Claude events |
 | Vendor doctor | Invoke native `/doctor` when available | Report portable checks and actual native availability | Report portable checks and actual native availability |
 | Waiting on a gate | `run_in_background` or one blocking `gate wait` | One blocking `gate wait` with a long tool timeout; no wake-up | Same as Codex; headless `-p` can exit before SessionStart finishes |
-| Context loss | PreCompact hook writes the Live gates section | No compaction hook: update `.git/orkest/run-notes.md` before each long run | Same as Codex |
+| Context loss | Update `.git/orkest/run-notes.md` before each long run; resume with `orkest.py logbook tail` | Same as Claude | Same as Claude |
 
 Keep frontmatter portable: name and description only. Do not emit Claude tool
 names as if they existed in every harness, change approval/sandbox settings, or
@@ -81,20 +97,35 @@ worktrees; they cannot stage or rewrite the shared tracker.
 
 ## Boundaries and stopping
 
+**Default autonomy: do not stop unless it is needed; always take the recommended
+option.** Whenever you would offer a choice, a question card, a "next step" button
+or an approval prompt and one option is recommended or defensible from the
+source, the tracker or settled decisions, take it, state it in one line, and keep
+going in the same turn. Never end a turn after one step or one phase to offer the
+next; the person does not need to append "don't stop" to the invocation. Changes
+made, checkpoints and commits are not reasons to pause. Still stop, without
+guessing, for credentials or sign-in, pushing, destructive or irreversible actions
+the project rules gate, and a choice with no defensible default.
+
 Only invocation limits or a genuinely mandatory unresolved step stop the loop.
 A phase boundary, green tests, an advisory QA punch list or unrelated dirt is not
 a stop. Continue independent engineering when an interactive human gate blocks
 other work; leave the gate and its unknown/dependent work unchecked. Ask only
 when no required decision can be established from authorized source/evidence.
-Record the precise stop and release the owned lock on every exit.
+Record the precise stop and release the owned lock on every exit. Release it
+too before a long wait on the person mid-phase; after a `release`, resume with
+`start`, never a bare step.
 
-An installed `orkest-budget.json` enforces the person's Codex usage reserve at
-safe start/next/phase boundaries. Default warning is 80% used; stop is 90% of an
-applicable actual account window. Unknown metrics are reported, never inferred.
-This explicit budget stop preserves the run ledger and releases only its owned
-lock. It never interrupts an atomic TDD/box checkpoint or silently buys credits,
-consumes resets, changes models or starts another task. See WORKFLOW's usage
-policy for durable checkpoints and context compaction guidance.
+An installed `orkest-budget.json` reports Codex usage at safe start/next/phase
+boundaries. The default warns at 80% used and stops at 98% used (2% remaining).
+Honor the installed thresholds. A project can set `reserve_action: "warn"` for
+an advisory reserve. A missing action means `stop`.
+Provider-reported hard limits and actual context safeguards remain separate.
+Attribute figures to their source and window; used and remaining are distinct.
+A conflicting UI/reset observation is disputed evidence, not proof the user is
+out of allowance. Unknown metrics stay unknown. An enforced stop preserves the
+run ledger and releases only its owned lock. Never buy credits, consume resets,
+change models or start another task automatically. See WORKFLOW's usage policy.
 
 Dry-run writes nothing, including locks, migration, counters and receipts.
 No-commit is an unshipped preview and never promotes. Stop-at stops before its

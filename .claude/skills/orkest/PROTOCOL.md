@@ -11,6 +11,9 @@ decisions there with date and rationale. `TODO.md` holds the current sprint;
 `BACKLOG.md` holds deferred work. Append session history to
 `docs/orkest/LOGBOOK.md`, preserving every prior byte and entry. Each entry has
 Accomplished / Decisions / Blockers / Next. Do not duplicate state in references.
+When the logbook passes its size limit, the harness rotates it: whole entries move
+verbatim into `docs/orkest/logbook/<year>.md`, preserving every byte across LOGBOOK
+and its archives. Keep CONTEXT and TODO current: one line per tracker, no history.
 During deferred migration use the existing legacy logbook until its move commits.
 
 ## Rule 2 — Document ownership and placement
@@ -34,7 +37,7 @@ Read actual code before planning. A live tracker is `docs/orkest/<topic>.imp.md`
 where `<topic>` is DESCRIPTION_NAME in lowercase, with a unique frontmatter ID
 and H1 `ID: DESCRIPTION_NAME`; filename and H1 agree casefolded. The ID is
 `KEY-N` when `docs/orkest/.key` declares the project key (2-6 capitals/digits,
-not ORK; N unpadded), else legacy `ORK-NNNNNN`. Both draw from one counter, so
+other than ORK, with unpadded N), else `ORK-N`. Existing six-digit ORK IDs remain readable. Both draw from one counter, so
 `ORK-000082` and `KEY-82` name the same tracker; existing IDs are never rewritten.
 Older `DESCRIPTION_NAME-ORK.md` and legacy `-IMPL.md` trackers stay
 readable and keep their IDs; no casefolded description may repeat across the
@@ -68,7 +71,8 @@ commands from tracker prose. Translate tool names to actual harness capabilities
 Commit the plan, each source-changing box, phase bookkeeping and promotion as
 separate checkpoints. Use only `feat`, `polish`, `fix`, `refactor`, `docs`, `test`;
 put the exact box/phase ID in the subject and truthful native session fingerprint
-in trailers. Use workflow-git preflight and exact paths; preserve unrelated
+in trailers, preceded by `Orkest-Ticket: <tracker id or repo path>` on every
+tracker commit (never empty; omitted when no tracker owns the commit). Use workflow-git preflight and exact paths; preserve unrelated
 staged/unstaged/untracked work. Own every included hunk; no blanket staging,
 amend, reset, branch switch or implicit stash. A no-diff box may fold into the
 next checkpoint with its evidence; one-file phases or atomic interface changes
@@ -91,22 +95,40 @@ a box that was never ticked also needs a fresh green verify receipt for that box
 The box then carries a distinct `adopted DATE by HANDLE` suffix, promotion reports adopted
 versus earned boxes, and adopt never applies to new work.
 
-## Rule 6 — One writer and the live integration branch
+## Rule 6 — One writer per tracker and the live integration branch
 
-One session owns the worktree index and structural tracker sections. Acquire
-the shared lock with actual session/target/branch; check cross-tracker exclusions
-and scheduler arming before edits. Another writer or an advanced HEAD never
+One session owns a tracker's run and its structural sections; runs on different
+trackers share one checkout in parallel. Acquire the tracker's run lock
+(`<git-dir>/orkest/locks/`) with actual session/target/branch; check cross-tracker
+exclusions and scheduler arming before edits. Another writer or an advanced HEAD never
 authorizes lock theft. The run lock carries the owner's host and a heartbeat that
-every owned step refreshes; a lock on this host idle past ORKEST_LOCK_STALE_HOURS
-(default 8) is abandoned and the next write recovers it, recording whose it was in
-.git/orkest/recovered-locks.log. A younger lock, or one from another host, is waited
-for; `orkest.py recover-lock` lists them and `--confirm-inactive` removes them once the
-operator knows the owner is gone. A tracker lock guards only its own tracker. A session
-whose own lock was cleared under it takes the lock back at its next step when nothing
-else holds the repository; if another session holds it, the step stops and names it.
+every helper call by the owner refreshes, and `verify` and `gate wait` keep
+refreshing it while they block. The owner's own work between helper calls (edits,
+builds, a wait on the person) does not, so a long idle time can still be a live
+session. A lock on this host idle past ORKEST_LOCK_STALE_HOURS (default 8) is
+abandoned and the next write recovers it, recording whose it was in
+.git/orkest/recovered-locks.log. A lock that saw no call since `start` is abandoned
+after 30 minutes instead, but only when its holder's transcript is found and idle that
+long. A tracker lock idle 10 minutes (ORKEST_PARKED_LOCK_MINUTES) whose holder's
+transcript is idle as long is parked: a session that wants the same tracker takes
+it over, with a record, and the holder's next step retakes it if free or stops. A younger lock, or one from another host, is waited for; `orkest.py
+recover-lock` lists them and `--confirm-inactive` removes every listed foreign lock,
+live or not, so the operator runs it only knowing each owner is gone. A tracker lock
+guards only its own tracker. A failed step keeps the lock; a failed `start` or
+`simple` gives back only a lock that call created. A `release` sticks: no later step
+takes the lock back, only `start` does. A session whose lock was cleared under it
+(recover-lock, an Update) takes it back at its next step when nothing else holds the
+repository; if another session holds it, the step stops and names it. Release the
+lock when abandoning a run or waiting on the person.
 Append-only bug/history notes may coexist without rewriting structural state.
-Concurrent editing workers require isolated worktrees; the coordinator owns
-integration. Release only the caller's lock on exit.
+Parallel runs share the index and the shared docs, so each harness read-modify-write
+of those docs and each `git add` plus `git commit` holds the short commit lock, and
+each run stages only its declared paths. `start` lists the other live runs and warns
+when their planned paths overlap; a checkpoint never commits a path that an
+earlier-started live run owns while it has open edits (the later run waits), and a
+run that overlapped three times in 30 minutes stops at `start` to wait or ask. Update,
+migration and doctor fixes still wait for every run lock. A refused `start` queues;
+the holder's `release` names the next waiter. Release only the caller's lock on exit.
 
 Use develop/development only when it exists and is not behind the default
 branch; otherwise use the default. A project may declare its own layout in

@@ -30,8 +30,18 @@ fi
 [ -z "$SESSION_ID" ] && SESSION_ID='nosession'
 [ -z "$TARGET" ] && { log noop 'no target path'; exit 0; }
 
+# 1b. Retired logbook: after the layout migration docs/LOGBOOK.md is no longer read; warn, never block.
+# tr -s: a JSON-escaped Windows path arrives as C:\\x\\y and would otherwise become C://x//y.
+NORM="$(printf '%s' "$TARGET" | tr '\\' '/' | tr -s '/')"
+case "$NORM" in
+  docs/LOGBOOK.md|*/docs/LOGBOOK.md)
+    if [ -f "$REPO_ROOT/docs/orkest/.layout" ]; then
+      printf '[tdd-gate] %s - docs/LOGBOOK.md was retired by the Orkest layout; append entries to docs/orkest/LOGBOOK.md instead. [warn]\n' "$TARGET" >&2
+      log warn "legacy logbook write: $TARGET"; exit 1
+    fi ;;
+esac
+
 # 2. Impl-path classification: code ext AND not a test path.
-NORM="$(printf '%s' "$TARGET" | tr '\\' '/')"
 case "$NORM" in
   *.cs|*.ts|*.tsx|*.js|*.jsx|*.py) IS_CODE=1 ;;
   *) IS_CODE=0 ;;

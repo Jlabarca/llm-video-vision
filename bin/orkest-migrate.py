@@ -18,11 +18,20 @@ from orkest_core import (ID, KEY_FILE, allocate_id, id_number, parse_tracker, re
                          tracker_stem, tracker_suffix)
 
 
+LOCATION_QUERIES = {('rev-parse', '--absolute-git-dir'), ('rev-parse', '--show-toplevel')}
+_locations = {}  # where a repository lives does not change during one call; see orkest.py
+
+
 def git(repo, *args):
+    key = (str(repo), args) if args in LOCATION_QUERIES else None
+    if key in _locations:
+        return _locations[key]
     result = subprocess.run(['git', '-C', str(repo), '--literal-pathspecs', *args],
                             capture_output=True, text=True, encoding='utf-8', errors='replace')
     if result.returncode:
         raise ValueError(result.stderr.strip() or 'git failed')
+    if key:
+        _locations[key] = result.stdout.rstrip('\r\n')
     return result.stdout.rstrip('\r\n')
 
 
@@ -89,6 +98,47 @@ def tracker_content(text, tracker_id, name):
 
 
 LOCK_STALE_HOURS = 8.0
+BOOTSTRAP_LOCK_STALE_MINUTES = 30.0
+START_LOCK_STALE_MINUTES = 30.0
+PARKED_LOCK_MINUTES = 10.0
+SAFE_SESSION = re.compile(r'[A-Za-z0-9_.:-]{1,128}')
+
+
+def _window(name, default):
+    try:
+        value = float(os.environ.get(name) or default)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+def transcript_roots():
+    """Where session transcripts live: ORKEST_TRANSCRIPT_ROOTS (path list), else Claude Code's and Codex's folders."""
+    configured = os.environ.get('ORKEST_TRANSCRIPT_ROOTS')
+    if configured:
+        return [Path(item) for item in configured.split(os.pathsep) if item]
+    roots = []
+    if os.environ.get('CLAUDE_CONFIG_DIR'):
+        roots.append(Path(os.environ['CLAUDE_CONFIG_DIR']) / 'projects')
+    return roots + [Path.home() / '.claude' / 'projects', Path.home() / '.codex' / 'sessions']
+
+
+def transcript_time(session):
+    """When the session's own transcript was last written (epoch seconds), or None when none is found here.
+
+    Claude Code keeps `projects/<folder>/<id>.jsonl`, Codex `sessions/<y>/<m>/<d>/rollout-...-<id>.jsonl`."""
+    if not session or not SAFE_SESSION.fullmatch(session):
+        return None
+    for root in transcript_roots():
+        try:
+            if not root.is_dir():
+                continue
+            for pattern in ('*/' + session + '.jsonl', '**/*' + session + '.jsonl'):
+                for found in root.glob(pattern):
+                    return found.stat().st_mtime
+        except OSError:
+            continue
+    return None
 
 
 def lock_info(lock, text, now=None):
@@ -96,6 +146,13 @@ def lock_info(lock, text, now=None):
 
     Activity is the lock's heartbeat field, else its file time. A lock idle past the window
     (ORKEST_LOCK_STALE_HOURS, default 8) on this host is stale: its owner stopped working.
+    The run lock of a `<bootstrap>` run holds no tracker state and its owner makes no helper
+    call while drafting, so it has a short lease instead (ORKEST_BOOTSTRAP_LOCK_STALE_MINUTES,
+    default 30); a session that loses it gets a clean refusal from `bootstrap`.
+    A tracker run lock that saw no helper call since `start` (its heartbeat still equals `started`) gets the
+    same short lease (ORKEST_START_LOCK_STALE_MINUTES, default 30) only when its holder's transcript is found
+    here and was also last written that long ago: start-and-vanish. A holder still drafting after `start`, or
+    one whose transcript cannot be found, keeps the long window.
     A lock stamped by another host is never judged stale from here."""
     fields = dict(re.findall(r'(?m)^([a-z_]+):\s*(\S+)', text))
     now = now or datetime.datetime.now(datetime.timezone.utc)
@@ -108,13 +165,32 @@ def lock_info(lock, text, now=None):
         stamp = datetime.datetime.fromtimestamp(lock.stat().st_mtime, datetime.timezone.utc)
     if stamp.tzinfo is None:
         stamp = stamp.replace(tzinfo=datetime.timezone.utc)
-    try:
-        hours = float(os.environ.get('ORKEST_LOCK_STALE_HOURS') or LOCK_STALE_HOURS)
-    except ValueError:
-        hours = LOCK_STALE_HOURS
+    run_lock = lock.name == 'run.lock' or lock.parent.name == 'locks'  # a run lock, legacy or per tracker
+    lease = 'bootstrap' if run_lock and fields.get('target') == '<bootstrap>' else 'run'
+    if lease == 'bootstrap':
+        hours = _window('ORKEST_BOOTSTRAP_LOCK_STALE_MINUTES', BOOTSTRAP_LOCK_STALE_MINUTES) / 60
+    else:
+        hours = _window('ORKEST_LOCK_STALE_HOURS', LOCK_STALE_HOURS)
     idle = max(0.0, (now - stamp).total_seconds())
     foreign_host = bool(fields.get('host')) and fields['host'] != platform.node().replace(' ', '_')
-    return dict(fields=fields, idle=idle, hours=hours, foreign_host=foreign_host,
+    if (lease == 'run' and run_lock and fields.get('started')
+            and fields.get('heartbeat') == fields.get('started') and not foreign_host):
+        window = _window('ORKEST_START_LOCK_STALE_MINUTES', START_LOCK_STALE_MINUTES) * 60
+        if idle > window:
+            seen = transcript_time(fields.get('session'))
+            if seen is not None and now.timestamp() - seen > window:
+                lease, hours = 'start', window / 3600
+    if lease == 'run' and lock.parent.name == 'locks' and not foreign_host:
+        # Parked (v0.1-467, O5): a per-tracker lock idle past ORKEST_PARKED_LOCK_MINUTES (default 10) whose
+        # holder's transcript was also last written that long ago (its turn ended, waiting on a person). Another
+        # session that wants the same tracker, or a repository-wide step, may take it; the holder's next call
+        # retakes it if it is free, or is told who holds it.
+        window = _window('ORKEST_PARKED_LOCK_MINUTES', PARKED_LOCK_MINUTES) * 60
+        if idle > window and window < hours * 3600:
+            seen = transcript_time(fields.get('session'))
+            if seen is not None and now.timestamp() - seen > window:
+                lease, hours = 'parked', window / 3600
+    return dict(fields=fields, idle=idle, hours=hours, lease=lease, foreign_host=foreign_host,
                 stale=idle > hours * 3600 and not foreign_host)
 
 
@@ -134,12 +210,33 @@ def lock_tracker(lock):
     return re.sub(r'(?i)-(impl|ork)$', '', name).casefold()
 
 
+def run_locks(git_dir):
+    """The per-tracker run locks `<git-dir>/orkest/locks/*.lock` (v0.1-467 on), checked to stay inside."""
+    folder = git_dir / 'orkest' / 'locks'
+    found = []
+    if folder.is_dir():
+        for lock in sorted(folder.glob('*.lock')):
+            try:
+                lock.resolve().relative_to(git_dir)
+            except ValueError:
+                raise ValueError('Run lock escapes worktree metadata')
+            found.append(lock)
+    return found
+
+
+def lock_target(text):
+    match = re.search(r'(?m)^target:\s*([^\n]*)$', text)
+    return match.group(1).strip() if match else None
+
+
 def writer_locks(root, session=None, target=None, include_own=False):
     """Foreign writer locks that apply to `target` (None: every lock), as (path, info) pairs.
 
-    The repository run lock always applies. A tracker lock applies to its own tracker, to
-    structural work with no tracker, and to repository-wide work (target None). With
-    `include_own`, the caller's own locks are listed too (a read-only report)."""
+    A per-tracker run lock (`locks/<key>.lock`) applies to work on the same tracker and to repository-wide work
+    (target None: Update, migration, doctor fixes); runs on different trackers never block each other. A
+    `<bootstrap>` lock applies only to repository-wide work. The legacy single `run.lock` (before v0.1-467)
+    still applies to everything. A legacy tracker lock file applies to its own tracker, to structural work with
+    no tracker, and to repository-wide work. With `include_own`, the caller's own locks are listed too."""
     session = None if include_own else (session or os.environ.get('CODEX_SESSION_ID') or
                                         os.environ.get('CLAUDE_CODE_SESSION_ID'))
     stem = tracker_stem(target) if target else None
@@ -156,18 +253,45 @@ def writer_locks(root, session=None, target=None, include_own=False):
         except ValueError:
             raise ValueError('Run lock escapes worktree metadata')
         locks.append(run_lock)
+    tracker_locks = run_locks(git_dir)
+    locks.extend(tracker_locks)
     found = []
     for lock in locks:
-        if lock != run_lock:
+        if lock in tracker_locks:
+            try:
+                text = lock.read_text(encoding='utf-8')
+            except OSError:
+                continue  # released between the listing and the read
+            held = lock_target(text)
+            if target is not None and (held == '<bootstrap>' or held != target):
+                continue
+        elif lock != run_lock:
             lock = checked_path(root, lock.relative_to(root).as_posix())
             if stem and lock_tracker(lock) != stem.casefold():
                 continue
-        text = lock.read_text(encoding='utf-8')
+            text = lock.read_text(encoding='utf-8')
+        else:
+            text = lock.read_text(encoding='utf-8')
         owner = re.search(r'(?m)^session:\s*(\S+)', text)
         if session and owner and owner.group(1) == session:
             continue
         found.append((lock, lock_info(lock, text)))
     return found
+
+
+def lock_event(root, event, session, target, **extra):
+    """Append one lock event to the run metrics; a failure never fails the caller."""
+    try:
+        git_dir = Path(git(root, 'rev-parse', '--absolute-git-dir')).resolve()
+        harness = ('codex' if os.environ.get('CODEX_SESSION_ID') else
+                   'claude-code' if os.environ.get('CLAUDE_CODE_SESSION_ID') else None)
+        record = dict(ts=datetime.datetime.now(datetime.timezone.utc).isoformat(), event=event, session=session,
+                      target=target, harness=harness, **extra)
+        (git_dir / 'orkest').mkdir(parents=True, exist_ok=True)
+        with (git_dir / 'orkest/metrics.ndjson').open('ab') as handle:
+            handle.write((json.dumps(record, sort_keys=True) + '\n').encode('utf-8'))
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        pass
 
 
 def recover_lock(root, lock, info, reason):
@@ -181,6 +305,33 @@ def recover_lock(root, lock, info, reason):
         handle.write(datetime.datetime.now(datetime.timezone.utc).isoformat() + ' recovered ' + lock.name +
                      ' idle=' + str(int(info['idle'] / 60)) + 'm ' + reason + ' ' + holder + '\n')
     lock.unlink()
+    lock_event(root, 'lock-recover', info['fields'].get('session'), info['fields'].get('target'), reason=reason,
+               idle_minutes=int(info['idle'] / 60), lock=lock.name)
+
+
+RECOVER_HINT = 'python bin/orkest.py --repo . recover-lock --confirm-inactive'
+
+
+def holder_text(info):
+    """Who holds a lock and how idle it is, in the words every refusal uses."""
+    fields = info['fields']
+    holder = ', '.join(key + ' ' + fields[key] for key in ('session', 'target', 'started') if key in fields)
+    title = session_title(fields['session']) if 'session' in fields else None
+    if title:
+        holder += ', titled "' + title + '"'
+    holder += (', ' if holder else '') + 'last activity ' + str(int(info['idle'] / 60)) + ' min ago'
+    if info['foreign_host']:
+        holder += ' on host ' + fields['host']
+    return holder
+
+
+def lease_text(info):
+    window = (format(info['hours'] * 60, 'g') + ' min' if info.get('lease') in ('bootstrap', 'start', 'parked')
+              else format(info['hours'], 'g') + ' h')
+    kind = {'bootstrap': 'A <bootstrap> lock',
+            'start': 'A lock with no call since start and an idle transcript',
+            'parked': 'A parked tracker lock (its session idle, waiting on a person)'}.get(info.get('lease'), 'A lock')
+    return kind + ' idle over ' + window + ' is recovered automatically'
 
 
 def check_writer_locks(root, session=None, target=None, recover=False):
@@ -188,19 +339,11 @@ def check_writer_locks(root, session=None, target=None, recover=False):
     for lock, info in writer_locks(root, session, target):
         if info['stale']:
             if recover:
-                recover_lock(root, lock, info, 'stale')
+                recover_lock(root, lock, info, 'parked' if info.get('lease') == 'parked' else 'stale')
             continue
-        fields = info['fields']
-        holder = ', '.join(key + ' ' + fields[key] for key in ('session', 'target', 'started') if key in fields)
-        title = session_title(fields['session']) if 'session' in fields else None
-        if title:
-            holder += ', titled "' + title + '"'
-        raise ValueError('Another writer lock is held: ' + str(lock) + (' (' + holder + ')' if holder else '') +
-                         '; last activity ' + str(int(info['idle'] / 60)) + ' min ago' +
-                         (' on host ' + fields['host'] if info['foreign_host'] else '') +
-                         '. If that session is still running, wait for it. A lock idle over ' + format(info['hours'], 'g') +
-                         ' h is recovered automatically; if you know the owner is gone, run: python bin/orkest.py '
-                         '--repo . recover-lock --confirm-inactive')
+        raise ValueError('Another writer lock is held: ' + str(lock) + ' (' + holder_text(info) + '). If that '
+                         'session is still running, wait for it. ' + lease_text(info) + '; if you know the owner is '
+                         'gone, run: ' + RECOVER_HINT)
 
 
 def rewrite_links(text, old_file, new_file, mapping, tracked=None):
@@ -282,12 +425,16 @@ def build_plan(repo, session=None):
                 raise ValueError('Unresolved legacy tracker stub: ' + name)
             stubs[name] = target
             old.remove(name)
+    warnings = []
     for name in existing + old:
         tracker_id = identity(documents[name])
         if name in existing:
+            # The migration never rewrites an existing tracker: it needs only its id. Shape drift is doctor's finding.
+            if not tracker_id:
+                raise ValueError('Existing ORK tracker needs a valid id: ' + name)
             parsed = parse_tracker(documents[name], name)
             if parsed['errors']:
-                raise ValueError('Invalid existing ORK tracker: ' + name + ': ' + '; '.join(parsed['errors']))
+                warnings.append(name + ': ' + '; '.join(parsed['errors']))
         if tracker_id:
             if any(id_number(other) == id_number(tracker_id) for other in used):
                 raise ValueError('Duplicate tracker id: ' + tracker_id)
@@ -404,7 +551,7 @@ def build_plan(repo, session=None):
     plan = dict(schema=1, repo=str(root), base=git(root, 'rev-parse', 'HEAD'),
                 branch=git(root, 'symbolic-ref', '--short', 'HEAD'), moves=moves,
                 deletions=deletions, writes=writes, before=before, paths=scope,
-                local_moves=local_moves, next_counter=counter)
+                local_moves=local_moves, next_counter=counter, warnings=sorted(warnings))
     plan['transaction'] = digest(json.dumps(plan, sort_keys=True).encode('utf-8'))[:20]
     return plan
 
@@ -600,6 +747,8 @@ def main(argv=None):
                       ' (' + move['id'] + ')' if move.get('id') else ''))
             for name in plan['deletions']:
                 print('  retire moved-tracker stub: ' + name)
+            if plan['warnings']:
+                print('  %d existing trackers with shape findings (doctor reports them)' % len(plan['warnings']))
             print('  %d content/metadata writes; no files changed' % len(plan['writes']))
         return 0
     except (ValueError, OSError) as error:

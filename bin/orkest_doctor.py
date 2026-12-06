@@ -51,17 +51,13 @@ def git_read(repo, *args):
 
 
 def visible_lines(text):
+    from orkest_core import fence_step
     fence = None
     for line in text.splitlines(keepends=True):
-        match = re.match(r'^\s{0,3}(`{3,}|~{3,})', line)
-        if match:
-            token = match.group(1)
-            if fence is None:
-                fence = token
-            elif token[0] == fence[0] and len(token) >= len(fence):
-                fence = None
-            continue
-        if fence is None:
+        delimiter, fence_after = fence_step(line, fence)
+        inside = fence is not None or delimiter
+        fence = fence_after
+        if not inside:
             yield line
 
 
@@ -165,6 +161,16 @@ def layout_facts(repo, docs, claims, runtime, findings):
                 'without losing a byte (or append them by hand and git rm the legacy file)', 'warn'))
     elif layout['needs_migration']:
         findings.append(finding('layout-migration-pending', 'docs', 'Validated migration is required before layout completion'))
+    if version == 1 and 'docs/LOGBOOK.md' in docs:
+        # The layout retired docs/LOGBOOK.md; a session that still writes there splits the history. Name who added it.
+        try:
+            added = git_read(repo, 'log', '--diff-filter=A', '-1', '--format=%h %s', '--', 'docs/LOGBOOK.md')
+        except (OSError, ValueError):
+            added = ''
+        findings.append(finding('logbook-recreated', 'docs/LOGBOOK.md',
+            'docs/LOGBOOK.md exists again after the layout moved the logbook to docs/orkest/LOGBOOK.md (' +
+            ('added in ' + added if added else 'not committed') + '); new entries belong in docs/orkest/LOGBOOK.md',
+            'warn'))
     key = None
     try:
         key = runtime.project_key(repo)
@@ -443,10 +449,17 @@ def session_facts(repo, options, runtime, findings):
                     or not isinstance(data.get('sessions'), list)):
                 raise ValueError('Invalid report scope/schema')
             validate_timestamp(data['scannedAt'])
-            rows = [dict(id=row['sessionId'], cwd=row.get('cwd', ''), branch=row.get('branch', ''),
-                         isArchived=bool(row.get('isArchived')), isRunning=bool(row.get('isRunning')),
-                         lastActivityAt=row.get('lastActivityAt'))
-                    for row in data['sessions'] if isinstance(row, dict) and isinstance(row.get('sessionId'), str)]
+            import orkest_family
+            raw = {row['sessionId']: row for row in data['sessions'] if isinstance(row, dict)
+                   and isinstance(row.get('sessionId'), str) and row['sessionId']}
+            rows = []
+            for row in orkest_family.read_snapshot(path)['rows']:
+                entry = dict(id=row['session'], cwd=raw[row['session']].get('cwd') or '', branch=row['branch'] or '',
+                             isArchived=row['archived'] is True, isRunning=row['running'] is True,
+                             lastActivityAt=row['last'])
+                entry.update({key: row[field] for key, field in (('parentSessionId', 'parent'),
+                              ('cliSessionId', 'cli_session')) if row[field]})
+                rows.append(entry)
             return dict(status='supplied-snapshot', diagnostic_only=True, claimed_source=data['source'],
                         scannedAt=data['scannedAt'], rows=rows, historical=True, provenance_verified=False)
         if (type(data.get('schema')) is not int or data['schema'] != 1 or
@@ -537,17 +550,12 @@ def repair_plan(repo, template, docs, claims, report, runtime, options=None):
         # Only visible Markdown outside inline code. Never alter fenced examples.
         original = docs[name]
         lines, fence = [], None
+        from orkest_core import fence_step
         for line in original.splitlines(keepends=True):
-            token = re.match(r'^\s{0,3}(`{3,}|~{3,})', line)
-            if token:
-                value = token.group(1)
-                if fence is None:
-                    fence = value
-                elif value[0] == fence[0] and len(value) >= len(fence):
-                    fence = None
-                lines.append(line)
-                continue
-            if fence is None:
+            delimiter, fence_after = fence_step(line, fence)
+            inside = fence is not None or delimiter
+            fence = fence_after
+            if not inside:
                 parts = re.split(r'(`+.*?`+)', line)
                 line = ''.join(part if index % 2 else runtime.migration.rewrite_links(part, name, name, mapping)
                                for index, part in enumerate(parts))
@@ -573,6 +581,16 @@ def repair_plan(repo, template, docs, claims, report, runtime, options=None):
             offer(name, replacement)
             if name in writes:
                 details.append(dict(kind='heading', file=name, old='# ' + stem, new='# ' + identity + ': ' + stem))
+    # Repeated harness sections (append-per-phase bookkeeping of older releases) merge into one each.
+    for item in report['findings']:
+        if item['code'] != 'living-doc-repeated-heading':
+            continue
+        name = item['path']
+        text = runtime.migration.checked_path(repo, name).read_bytes().decode('utf-8')
+        headings = sorted(repeated_harness_headings(text))
+        offer(name, runtime.merge_repeated_sections(text, headings))
+        if name in writes:
+            details.append(dict(kind='sections', file=name, headings=headings))
     # Reuse the adapter's pure planner; do not call its write/backup lifecycle.
     if any(item.get('fix', {}).get('kind') == 'hooks' for item in report['findings'] if item.get('fix')):
         adapter_path = runtime.migration.checked_path(template, 'bin/ghostdev-hooks.py')
@@ -669,7 +687,9 @@ def apply_repairs(repo, template, options, report, runtime):
         date = datetime.date.today().isoformat()
         repairs = sorted(writes)
         summary = 'Safe doctor repairs: ' + ', '.join(repairs + [row['branch'] for row in branches])
-        old_context = (repo / context).read_text(encoding='utf-8') if (repo / context).is_file() else '# Context\n'
+        # A planned repair of CONTEXT itself (a section merge) is the base, never the stale disk copy.
+        old_context = (writes[context].decode('utf-8') if context in writes else
+                       (repo / context).read_text(encoding='utf-8') if (repo / context).is_file() else '# Context\n')
         old_log = (repo / log).read_text(encoding='utf-8') if (repo / log).is_file() else '# Logbook\n'
         writes[context] = (old_context + '\nDoctor ' + date + ': ' + summary + '.\n').encode('utf-8')
         writes[log] = (old_log + '\n## ' + date + ' — Orkest doctor\n\n### Accomplished\n\n- ' + summary +
@@ -708,7 +728,7 @@ def apply_repairs(repo, template, options, report, runtime):
                     raise ValueError('Branch became too young to delete: ' + name)
                 runtime.git(repo, 'branch', '-d', '--', name)
                 deleted[name] = head
-            commit = runtime.scoped_commit(repo, options, 'fix(orkest): repair verified doctor findings', sorted(writes), session)
+            commit = runtime.scoped_commit(repo, options, 'fix(orkest): repair verified doctor findings', sorted(writes), session, ticket='')
         except (ValueError, OSError):
             for name in reversed(applied):
                 path = runtime.migration.checked_path(repo, name)
@@ -761,6 +781,177 @@ def summarize(report, top=5):
     return keep
 
 
+TICKET_SUBJECT = re.compile(r'^(feat|fix|polish|refactor|docs|test)\(orkest\): ')
+
+
+DOC_LIMITS = dict(logbook_lines=5000, logbook_bytes=1000000, context_lines=300, todo_lines=500,
+                  keep_lines=2000, entry_bullets=8)
+
+
+DOC_CONFIG = '.orkest/docs.json'
+# Headings the harness bookkeeping writes; repeats are the signature of append-per-phase growth.
+HARNESS_HEADINGS = ('Active implementation', 'Implementation queue', 'Implementation trackers',
+                    'Completed implementation', 'Completed', 'Completed trackers', 'Verified capability')
+
+
+def committed_doc_config(repo):
+    """(text at HEAD or None, in_git): rotation commits, so its limits come from HEAD, never the working tree."""
+    try:
+        git_read(repo, 'rev-parse', '--verify', '--quiet', 'HEAD^{commit}')
+    except (OSError, ValueError):
+        return None, False
+    try:
+        return git_read(repo, 'show', 'HEAD:' + DOC_CONFIG), True
+    except (OSError, ValueError):
+        return None, True
+
+
+def doc_limits(repo, findings):
+    """Defaults merged with .orkest/docs.json as committed at HEAD; an invalid file keeps the defaults.
+
+    A working-tree file that is absent from HEAD or differs from it is not applied: info doc-config-uncommitted.
+    Outside a Git checkout with a HEAD the working file applies."""
+    limits = dict(DOC_LIMITS)
+    path = Path(repo) / DOC_CONFIG
+    try:
+        working = path.read_bytes().decode('utf-8') if path.is_file() else None
+    except (OSError, UnicodeError):
+        working = None
+    committed, in_git = committed_doc_config(repo)
+    if in_git:
+        normal = lambda text: text.replace('\r\n', '\n').rstrip('\n')
+        if working is not None and (committed is None or normal(working) != normal(committed)):
+            findings.append(finding('doc-config-uncommitted', DOC_CONFIG, 'Working-tree limits are not applied until '
+                                    'committed; ' + ('the committed file applies' if committed is not None
+                                                     else 'the defaults apply'), 'info'))
+        raw = committed
+    else:
+        raw = working
+    if raw is None:
+        return limits
+    try:
+        data = json.loads(raw)
+        if not isinstance(data, dict) or type(data.get('schema')) is not int or data['schema'] != 1:
+            raise ValueError('schema must be 1')
+        extra = sorted(set(data) - set(DOC_LIMITS) - {'schema'})
+        if extra:
+            raise ValueError('unknown key ' + ', '.join(extra))
+        for key, value in data.items():
+            if key != 'schema' and (type(value) is not int or value <= 0):
+                raise ValueError(key + ' must be a positive integer')
+    except (OSError, UnicodeError, ValueError) as error:
+        findings.append(finding('doc-config-invalid', DOC_CONFIG, 'Living-document limits ignored: ' + str(error), 'error'))
+        return limits
+    limits.update((key, value) for key, value in data.items() if key != 'schema')
+    return limits
+
+
+def repeated_harness_headings(text):
+    """{heading: count} for harness headings that appear more than once outside fences."""
+    counts = {}
+    for line in visible_lines(text):
+        match = re.match(r'## (.+?)\s*$', line)
+        if match and match.group(1) in HARNESS_HEADINGS:
+            counts[match.group(1)] = counts.get(match.group(1), 0) + 1
+    return {heading: count for heading, count in counts.items() if count > 1}
+
+
+def logbook_entries(text):
+    """(heading, lines) per `## ` entry outside fences; the preamble is not an entry."""
+    entries = []
+    for line in visible_lines(text):
+        if line.startswith('## '):
+            entries.append((line[3:].strip(), []))
+        elif entries:
+            entries[-1][1].append(line)
+    return entries
+
+
+def living_doc_facts(repo, findings):
+    """Read-only: growth of the documents every session reads or appends to."""
+    repo = Path(repo)
+    limits = doc_limits(repo, findings)
+    log = 'docs/orkest/LOGBOOK.md' if (repo / 'docs/orkest/LOGBOOK.md').is_file() else 'docs/LOGBOOK.md'
+    rotate = 'run `orkest.py logbook rotate` to move older entries into docs/orkest/logbook/'
+    if log == 'docs/LOGBOOK.md':
+        # Rotation only reads docs/orkest/LOGBOOK.md; a legacy logbook has to move there first.
+        rotate = 'migrate the layout first (`python bin/orkest-migrate.py --repo . --apply`), then ' + rotate
+    checks = [(log, 'logbook_lines', rotate),
+              ('docs/CONTEXT.md', 'context_lines', 'keep current state only; move settled history to the logbook'),
+              ('docs/TODO.md', 'todo_lines', 'keep the current sprint; move done and deferred items out'),
+              ('docs/README.md', None, '')]
+    for name, key, remedy in checks:
+        path = repo / name
+        if not path.is_file():
+            continue
+        raw = path.read_bytes()
+        text = raw.decode('utf-8', errors='replace')
+        lines = len(text.splitlines())
+        over = key and lines > limits[key]
+        if name == log and len(raw) > limits['logbook_bytes']:
+            over = True
+        if over:
+            findings.append(finding('living-doc-oversized', name, '%d lines, %d bytes (limit %d lines%s); %s' % (
+                lines, len(raw), limits[key], ', %d bytes' % limits['logbook_bytes'] if name == log else '', remedy)))
+        if name == log:
+            entries = logbook_entries(text)
+            previous = None
+            for heading, _ in entries:
+                match = re.match(r'(\d{4}-\d{2}-\d{2})\b', heading)
+                if not match:
+                    continue
+                if previous and match.group(1) < previous:
+                    findings.append(finding('logbook-order', name, 'Entry dated %s follows %s: entries must be '
+                                            'appended at the end, oldest first' % (match.group(1), previous)))
+                    break
+                previous = match.group(1)
+            large = []
+            for heading, body in entries:
+                counts, current = [], None
+                for line in body:
+                    if line.startswith('### '):
+                        current = 0
+                        counts.append(current)
+                    elif current is not None and line.startswith('- '):
+                        counts[-1] += 1
+                if counts and max(counts) > limits['entry_bullets']:
+                    large.append(heading)
+            if large:
+                findings.append(finding('logbook-entry-large', name, '%d entr%s with a section over %d bullets, first: %s; '
+                                        'put detail in a report and link it' % (len(large), 'y' if len(large) == 1 else 'ies',
+                                        limits['entry_bullets'], large[0]), 'info'))
+        else:
+            repeated = repeated_harness_headings(text)
+            if repeated:
+                findings.append(finding('living-doc-repeated-heading', name, 'Harness headings repeated: ' + ', '.join(
+                    '%s ×%d' % item for item in sorted(repeated.items())) + '; `orkest.py doctor --fix` merges them'))
+
+
+def ticket_facts(repo, trackers, findings):
+    """Advisory, never failing: harness commits that touched a tracker without an Orkest-Ticket trailer.
+
+    History before the trailer has none, so these are info findings. One history read for every tracker;
+    a tracker matches by file name so lifecycle moves (live -> done) keep their history."""
+    names = {}
+    for tracker in trackers:
+        names.setdefault(Path(tracker['path']).name, []).append(tracker)
+    if not names:
+        return
+    raw = git_read(repo, 'log', '--no-renames', '--format=%x1e%B%x1f', '--name-only',
+                   '-E', r'--grep=^(feat|fix|polish|refactor|docs|test)\(orkest\): ')
+    missing = {}
+    for record in filter(None, raw.split('\x1e')):
+        message, _, files = record.partition('\x1f')
+        if not TICKET_SUBJECT.match(message) or re.search(r'(?mi)^Orkest-Ticket:', message):
+            continue
+        for name in {Path(line.strip()).name for line in files.splitlines() if line.strip()}:
+            for tracker in names.get(name, []):
+                missing[tracker['path']] = missing.get(tracker['path'], 0) + 1
+    for path, count in sorted(missing.items()):
+        findings.append(finding('ticket-trailer-missing', path, str(count) + ' harness commit(s) lack an '
+                                'Orkest-Ticket trailer; expected for history made before the trailer', 'info'))
+
+
 def run(repo, options, runtime):
     repo = runtime.migration.repository(repo)
     findings = []
@@ -775,6 +966,8 @@ def run(repo, options, runtime):
     layout = collect('layout-check-unavailable', lambda: layout_facts(repo, docs, claims, runtime, findings),
                      dict(layout='unknown', supported=False, needs_migration=True))
     collect('link-check-unavailable', lambda: link_facts(repo, docs, runtime, findings), None)
+    collect('ticket-check-unavailable', lambda: ticket_facts(repo, trackers, findings), None)
+    collect('living-doc-check-unavailable', lambda: living_doc_facts(repo, findings), None)
     template = Path(options.get('template') or runtime.BIN.parent).resolve()
     roots = collect('registry-check-unavailable', lambda: registry_facts(repo, template, runtime, findings), [])
     hooks = collect('hook-check-unavailable', lambda: hook_facts(repo, template, runtime, findings), {})

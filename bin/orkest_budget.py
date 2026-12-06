@@ -9,7 +9,8 @@ import subprocess
 import threading
 import time
 
-DEFAULTS = dict(schema=1, enabled=True, warn_used_percent=80, stop_used_percent=90,
+SOURCE = 'codex-app-server/account/rateLimits/read'
+DEFAULTS = dict(schema=1, enabled=True, reserve_action='stop', warn_used_percent=80, stop_used_percent=98,
     context_guidance_warn_percent=70, context_guidance_stop_percent=85, snapshot_ttl_seconds=300, provider_timeout_seconds=12)
 
 
@@ -26,6 +27,8 @@ def validate(policy):
     result = dict(DEFAULTS, **(policy or {}))
     if type(result['schema']) is not int or result['schema'] != 1 or type(result['enabled']) is not bool:
         raise ValueError('Invalid usage policy schema')
+    if not isinstance(result['reserve_action'], str) or result['reserve_action'] not in ('warn', 'stop'):
+        raise ValueError('Invalid usage reserve_action: expected warn or stop')
     for key in ('warn_used_percent', 'stop_used_percent', 'context_guidance_warn_percent', 'context_guidance_stop_percent'):
         if not number(result[key]) or not 0 <= result[key] <= 100:
             raise ValueError('Invalid usage policy threshold: ' + key)
@@ -67,11 +70,16 @@ def evaluate(snapshot, policy=None, now=None, context_used_percent=None):
     policy = validate(policy)
     now = time.time() if now is None else now
     result = dict(action='continue', account_status='unknown', context_status='unknown', windows=[],
-                  reason='Applicable usage metrics are unavailable; no percentage inferred')
+                  reserve_action=policy['reserve_action'], trigger=None, triggering_window=None,
+                  source='unknown', observed_at=None,
+                  reason='Reported usage metrics are unavailable; no percentage inferred')
     if not policy['enabled']:
         return dict(result, account_status='disabled', reason='Usage policy explicitly disabled')
     snapshot = snapshot if isinstance(snapshot, dict) else {}
     observed = snapshot.get('observed_at')
+    result['observed_at'] = observed if number(observed) else None
+    if snapshot.get('source') in ('codex-app-server', SOURCE):
+        result['source'] = SOURCE
     fresh = number(observed) and -5 <= now - observed <= policy['snapshot_ttl_seconds']
     bucket = codex_bucket(snapshot.get('payload')) if fresh else None
     if isinstance(bucket, dict):
@@ -82,29 +90,37 @@ def evaluate(snapshot, policy=None, now=None, context_used_percent=None):
             used, duration, reset = [raw.get(key) for key in ('usedPercent', 'windowDurationMins', 'resetsAt')]
             if (number(used) and 0 <= used <= 100 and number(duration) and duration > 0
                     and number(reset) and reset > now):
-                result['windows'].append(dict(slot=slot, used_percent=used, window_minutes=duration, resets_at=reset))
+                result['windows'].append(dict(slot=slot, used_percent=used, remaining_percent=100 - used,
+                                              window_minutes=duration, resets_at=reset))
         if result['windows']:
-            used = max(window['used_percent'] for window in result['windows'])
-            result.update(account_status='available', reason='Actual applicable quota is below the configured warning')
+            window = max(result['windows'], key=lambda item: item['used_percent'])
+            used = window['used_percent']
+            result.update(account_status='available', reason='Reported quota is below the configured warning')
             if used >= policy['stop_used_percent']:
-                result.update(action='stop', reason='Configured account usage reserve reached')
+                result.update(action=policy['reserve_action'], trigger='percentage-reserve', triggering_window=dict(window),
+                    reason=('Configured account usage reserve reached' if policy['reserve_action'] == 'stop'
+                            else 'Reported percentage reserve reached (advisory); continuing'))
             elif used >= policy['warn_used_percent']:
-                result.update(action='warn', reason='Configured account usage warning reached')
+                result.update(action='warn', trigger='percentage-warning', triggering_window=dict(window),
+                              reason='Reported account usage warning reached')
         if bucket.get('rateLimitReachedType'):
-            result.update(action='stop', account_status='limited', reason='Codex reports an applicable account rate limit')
+            result.update(action='stop', account_status='limited', trigger='provider-limit', triggering_window=None,
+                          reason='Codex reports an account rate limit')
     if number(context_used_percent) and 0 <= context_used_percent <= 100:
         result.update(context_status='available', context_used_percent=context_used_percent)
         if context_used_percent >= policy['context_guidance_stop_percent']:
-            result.update(action='stop', reason='Context checkpoint/compaction required before another slice')
+            result.update(action='stop', trigger='context', triggering_window=None,
+                          reason='Context checkpoint/compaction required before another slice')
         elif context_used_percent >= policy['context_guidance_warn_percent'] and result['action'] == 'continue':
-            result.update(action='warn', reason='Prepare a compact durable handoff before context grows further')
+            result.update(action='warn', trigger='context', triggering_window=None,
+                          reason='Prepare a compact durable handoff before context grows further')
     return result
 
 
 def read_account_limits(timeout=12, executable=None):
     """Only initialize/initialized/read; no thread, turn, login, reset or message RPC."""
     observed = time.time()
-    unknown = dict(observed_at=observed, payload={}, source='codex-app-server', status='unavailable')
+    unknown = dict(observed_at=observed, payload={}, source=SOURCE, status='unavailable')
     executable = executable or shutil.which('codex')
     if not executable:
         return unknown
@@ -141,7 +157,7 @@ def read_account_limits(timeout=12, executable=None):
         send(dict(method='initialized'))
         send(dict(id=2, method='account/rateLimits/read'))
         payload = response(2)
-        return dict(observed_at=time.time(), payload=sanitize(payload), source='codex-app-server', status='observed')
+        return dict(observed_at=time.time(), payload=sanitize(payload), source=SOURCE, status='observed')
     except (OSError, ValueError, queue.Empty, BrokenPipeError):
         return unknown
     finally:
@@ -179,7 +195,7 @@ def check(repo, options, runtime, state=None, provider=None):
         cached = cached if isinstance(cached, dict) else {}
     # Even injected transports cannot persist account/auth/credit fields.
     cached = dict(observed_at=cached.get('observed_at'), payload=sanitize(cached.get('payload')),
-                  source='codex-app-server/account/rateLimits/read')
+                  source=SOURCE)
     result = evaluate(cached, policy, now=now)
     if state is not None:
         state['budget_snapshot'] = cached

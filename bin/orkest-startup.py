@@ -9,8 +9,52 @@ import uuid
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I drops the script directory
-import orkest
-import orkest_upgrade
+orkest = orkest_upgrade = None
+
+
+def load_runtime(root):
+    """Import the harness modules; a file that does not parse becomes a stop that names it."""
+    global orkest, orkest_upgrade
+    try:
+        import orkest
+        import orkest_upgrade
+    except SyntaxError as error:
+        raise ValueError(parse_diagnosis(root, error)) from None
+
+
+def parse_diagnosis(root, error):
+    path = Path(error.filename or '')
+    try:
+        rel = path.resolve().relative_to(Path(root).resolve()).as_posix() if root else path.name
+    except ValueError:
+        rel = path.as_posix()
+    where = '%s:%s: %s' % (rel, error.lineno, error.msg)
+    try:
+        stat = subprocess.run(['git', '-C', str(root), 'diff', '--numstat', 'HEAD', '--', rel], capture_output=True,
+                              text=True, encoding='utf-8', errors='replace').stdout.split()
+        diff = ('differs from HEAD by +%s/-%s lines' % (stat[0], stat[1])) if len(stat) >= 2 else 'matches HEAD'
+    except OSError:
+        diff = 'not compared with HEAD'
+    return (where + '; ' + diff + '; the harness cannot load until it parses: inspect it, then '
+            'git checkout -- ' + rel + " is the operator's choice")
+
+
+def finished_line(root):
+    """In the main checkout only: how many promoted worktrees are waiting for `doctor git --fix`."""
+    try:
+        import orkest_forks
+        out = subprocess.run(['git', '-C', str(root), 'rev-parse', '--absolute-git-dir', '--git-common-dir'],
+                             capture_output=True, text=True, encoding='utf-8', errors='replace').stdout.split('\n')
+        git_dir, common = Path(out[0].strip()), Path(out[1].strip())
+        common = common if common.is_absolute() else Path(root) / common
+        if os.path.normcase(str(git_dir.resolve())) != os.path.normcase(str(common.resolve())):
+            return None  # a linked worktree: cleanup is run from the main checkout
+        count = orkest_forks.finished_waiting(root)
+    except (OSError, ValueError, IndexError, ImportError):
+        return None
+    if not count:
+        return None
+    return '%d finished worktree(s) waiting: python bin/orkest.py doctor git --fix' % count
 
 
 def main(argv=None):
@@ -38,6 +82,7 @@ def main(argv=None):
         cwd = args.repo or payload.get('workspaceRoot') or payload.get('cwd') or os.getcwd()
         root = subprocess.check_output(['git', '-C', cwd, 'rev-parse', '--show-toplevel'],
             text=True, encoding='utf-8', stderr=subprocess.PIPE).strip()
+        load_runtime(root)
         session = (args.session or payload.get('session_id') or payload.get('sessionId') or
                    orkest.session_id({}))
         if not native and not session:
@@ -60,7 +105,7 @@ def main(argv=None):
         context += ' — ' + result['reason']
     if result.get('conflicts'):
         context += '; preserved local conflicts: ' + ', '.join(row['path'] for row in result['conflicts'])
-    if root:
+    if root and orkest is not None:
         pointers = []
         for name in ('docs/orkest/handoffs', 'docs/handoffs'):
             try:
@@ -75,6 +120,9 @@ def main(argv=None):
                 continue
         if pointers:
             context += '; Freshest handoff: ' + max(pointers)[1] + ' (pointer only; verify against Git when resuming)'
+        waiting = finished_line(root)
+        if waiting:
+            context += '; ' + waiting
     if result['status'] == 'complete' and harness != 'claude-code':
         context += '; use the native refresh or next session if the current skill cache has not refreshed'
     if harness == 'grok':

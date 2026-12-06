@@ -14,11 +14,16 @@ def digest(data):
     return hashlib.sha256(data).hexdigest() if data is not None else None
 
 
+DEV = 'ORKEST_ALLOW_DEV'
+
+
 def version(value):
-    match = re.fullmatch(r'v(\d+)\.(\d+)-(\d+)(?:-(?:\d+-)?g[0-9a-f]+)?', value or '')
+    """Order of releases: v0.1-N-dev.M (a step toward N, never published) sorts after N-1 and before N."""
+    match = re.fullmatch(r'v(\d+)\.(\d+)-(\d+)(?:-dev\.(\d+))?(?:-(?:\d+-)?g[0-9a-f]+)?', value or '')
     if not match:
         raise ValueError('Unsupported local release version')
-    return tuple(map(int, match.groups()))
+    major, minor, number, dev = match.groups()
+    return (int(major), int(minor), int(number), 0 if dev else 1, int(dev or 0))
 
 
 def files(root, relative, runtime):
@@ -202,6 +207,8 @@ def inspect(repo, template, options, runtime):
         raise ValueError('Invalid upgrade manifest schema')
     if not manifest['ready']:
         return report('development', reason='This local release is not enabled for cutover')
+    if manifest.get('channel') == 'dev' and os.environ.get(DEV) != '1':
+        return report('development', reason='%s is a dev build; set %s=1 to install it' % (manifest.get('release'), DEV))
     shipping, minimum = version(manifest.get('release')), version(manifest.get('minimum'))
     if shipping < minimum:
         raise ValueError('Release is older than its cutover threshold')
@@ -334,9 +341,12 @@ def migration_handover(repo, moves, runtime, after_each=None):
         runtime.save_json(new_file, state)
         if after_each:
             after_each('ledger-written')
-        active = runtime.read_json(runtime.metadata(repo) / 'active.json', {})
-        if active.get('target') == old:
-            runtime.save_json(runtime.metadata(repo) / 'active.json', dict(target=new, key=move['id']))
+        # Every session's active pointer (per-session files since v0.1-467, plus the legacy single file).
+        folder = runtime.metadata(repo) / 'active'
+        for pointer in [runtime.metadata(repo) / 'active.json'] + (sorted(folder.glob('*.json')) if folder.is_dir() else []):
+            active = runtime.read_json(pointer, {})
+            if active.get('target') == old:
+                runtime.save_json(pointer, dict(active, target=new, key=move['id']))
         if after_each:
             after_each('active-written')
         # The retired key remains as recoverable historical metadata, never preferred.
@@ -565,7 +575,7 @@ def apply_stages(repo, template, options, runtime, facts, session):
         save()
         commit = runtime.scoped_commit(repo, options, 'refactor(orkest): upgrade harness to ' + facts['manifest']['release'] +
                                        '\n\nUpgrade-Id: ' + facts['identity'],
-                                       sorted(set(changed + new)), session)
+                                       sorted(set(changed + new)), session, ticket='')
         if options.get('fail_stage') == 'committed-before-receipt':
             raise ValueError('Injected interruption after commit before receipt')
         journal['commits'].append(commit)

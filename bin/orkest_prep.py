@@ -120,6 +120,12 @@ def summarize_metrics(meta_dir, harness=None):
         pass
     if harness:
         rows = [r for r in rows if r.get('harness') == harness]
+    # Lock events (lock-acquire, lock-release, ...) share the file; they are counted apart, not as calls.
+    lock_events = {}
+    for r in rows:
+        if 'event' in r and 'command' not in r:
+            lock_events[r['event']] = lock_events.get(r['event'], 0) + 1
+    rows = [r for r in rows if 'command' in r]
     by_command = {}
     for r in rows:
         entry = by_command.setdefault(r.get('command'), dict(calls=0, seconds=0.0, failures=0))
@@ -136,6 +142,7 @@ def summarize_metrics(meta_dir, harness=None):
     verifies = [r for r in rows if r.get('command') == 'verify']
     return dict(calls=len(rows), by_command=by_command, longest_gap_s=round(max(gaps), 1) if gaps else 0,
                 verify_calls=len(verifies), verify_rejected=sum(1 for r in verifies if r.get('accepted') is False),
+                lock_events=lock_events,
                 note='Derived from helper calls only; transcript-based numbers would be estimates.')
 
 

@@ -21,7 +21,37 @@ whole-file commits require ownership of every included hunk. Use source/docs to
 resolve prerequisites rather than asking the person to enumerate discoverable
 paths or commands.
 
-The helper's run state and lock are per worktree, independent of document layout.
+The shared docs (`docs/CONTEXT.md`, `docs/TODO.md`, `docs/README.md`,
+`docs/CAPABILITIES.md`, the logbook) are written by every tracker, so another
+session's open edit to one is routine: bootstrap, phase bookkeeping, the final
+audit and promotion commit it as it is, in a commit of its own
+(`docs(orkest): commit existing edits to <paths> before <step>`), and continue.
+Only a `--no-commit` run still stops there. Any other dirty file a step writes,
+such as the tracker or its counter, is an ownership question and still stops.
+
+Each tracker is one board task (D-68): a board task for agent work starts with
+`/ork <its id>`, and the tracker is the task. Its own state picks the column
+(`inspect` shows `board.column` and `board.stage`; v0.1-468): backlog (planned or
+parked; agents never take it), queued (ready, or paused with boxes done and no run;
+anyone may resume it), running (a run holds its lock), blocked (waiting on a person:
+a stopped run, only human boxes open, or every box checked and awaiting promotion),
+done (promoted), and cancelled (boards hide it behind a filter). Column and stage are
+stable ids; boards localize their labels. Each state-changing step appends a
+`tracker-state` event (`board_schema` 2, with `stage`) to
+`<git-dir>/orkest/publish.ndjson` when the column or stage changes; a board publisher
+moves the ticket from those events. From v0.1-468 that folder is the common Git
+directory, shared by every worktree, or the origin's for a clone of a repository on
+this machine. People may move tasks by hand to report their state. The board
+appends each move to `requests.ndjson` there, and `orkest.py requests` answers it
+once with a `board-request-result` (accepted, refused or needs-run, plus a stable
+code the board localizes). Moving a card to backlog parks the tracker and moving it
+out unparks it, each as one commit. Moving it to blocked is a person's hold, which
+stops `start` until a person moves it out. Running and done are earned by a run
+(`/ork <id>`). Any move on a tracker a run holds is refused.
+
+The helper's run state and locks are per worktree, independent of document layout.
+Runs on different trackers share one checkout; each holds its own tracker lock and
+`start` lists the others (`parallel_runs`).
 On a clean interactive tree with verified installed readers, the shared migrator
 can apply the validated old-to-new transaction before target execution. A dirty
 tree may defer only the layout move, using verified dual-read for an existing
@@ -65,7 +95,10 @@ no phase record. A tracker with no earned box proves its claimed tier with a
 qualifying `gate run --tier <unit|integration|e2e>` verdict on HEAD (only docs
 commits may follow it; `--tier-name` selects a tiers plan and proves nothing); without
 one, promotion falls back to the project's run rail. `audit`/`promote --phase N` name
-any adopted phase there.
+any adopted phase there. A phase that mixes earned and adopted boxes verifies on its
+source head or on any later commit whose difference is docs-only (a spec edit, an
+adopt commit); owned source must still match. A `- [~]` deferred line is not a box
+and blocks nothing; record where the deferred work went.
 A ticked box that is neither evidenced nor adopted still blocks promotion: adopt it,
 earn it, or move the unfinished part to another tracker. Adopt is the person's
 explicit acceptance, never for new work and never a way to skip verification.
@@ -79,10 +112,13 @@ files, acceptance tests, dependencies, Model/Effort and behavioral verify tiers.
 Use the installed ORK template and at most three Open Questions. Honor settled
 operator decisions. Resolve ordinary choices from source-supported defaults;
 defer genuinely expensive ambiguous choices with their dependencies. Ask only
-for mandatory missing input, not routine approval of the bootstrap.
+for mandatory missing input, not routine approval of the bootstrap. When a
+choice has a recommended option, take it and continue; a run never pauses
+between steps or phases to ask whether to proceed (SKILL, "Boundaries and
+stopping").
 
 Pass the grounded draft to the bootstrap helper. The local allocator assigns
-`KEY-N` when `docs/orkest/.key` declares a key, else `ORK-NNNNNN`; frontmatter id/H1 agree and the filename is the lowercase
+`KEY-N` when `docs/orkest/.key` declares a key, else `ORK-N` without leading zeroes. Linked worktrees reserve new bootstrap numbers in their common Git directory. Frontmatter id/H1 agree and the filename is the lowercase
 `<topic>.imp.md` (H1 keeps DESCRIPTION_NAME). A description that already exists
 as `.imp.md`, `-ORK.md` or `-IMPL.md`, in any lifecycle folder, is a collision.
 Persist the counter with the tracker under the writer lock. Update CONTEXT first,
@@ -106,8 +142,31 @@ is a failed gate even when the helper successfully reports it. `checkpoint --pha
 --box <box-id> --paths <exact-owned-files>` earns the box only with fresh proof.
 `next` recomputes the action from Git and receipts. After each source checkpoint,
 run phase verification again against the committed source head. `release` removes
-only the caller's lock; a later `start` retains the phase ledger. Always include
-the explicit repository and actual session identity in helper calls.
+only the caller's lock and sticks: a later step from the same session is refused
+until `start` takes the lock again, which retains the phase ledger. A failed step
+keeps the lock: fix and retry the step, or release. A failed `start` or `simple`
+gives back only a lock that call created. Release when you abandon a run and
+before any long wait on the person mid-phase (a review, an editor dialog, a question): a kept lock blocks every other
+session in the checkout for up to 8 h. Clearing another session's lock is the
+operator's step: Claude Code's permission check refuses `recover-lock --confirm-inactive`
+on a lock the caller does not own, so ask the person once instead of retrying.
+Always include the explicit repository and actual session identity in helper calls.
+
+Run-loop edge cases (v0.1-468). A draft passed with `--input-file` may live
+outside the tree (an absolute path, such as a scratchpad) or in
+`.git/orkest/drafts/`; the helper only reads it. `plan --phase N` again on an
+already planned phase keeps open edits in files that phase already owned
+(recorded as `replan_dirty`) and keeps its receipts and box commits; a newly added
+file with open edits still stops. A box proven on committed source with no file
+change (an on-screen end-to-end check, a probe) checkpoints with `--proof-only`
+and no `--paths`: the commit holds the tracker tick only, and there is no red.
+When a later phase edits an earlier phase's file, re-pin the earlier phase with
+`checkpoint --phase <earlier> --box <one of its checked boxes>` (no
+`--existing-commit`), then verify it again on the current source. `verify` runs
+the argument vector without a shell; on Windows a `python` that resolves to a
+`.bat`/`.cmd` shim runs as the helper's own interpreter, so `&` in an argument
+survives. A red must print a failing assertion: one of `AssertionError`, `FAIL:`,
+`assert `, `Assert.` or `expect(`; a probe that is not a test prints one itself.
 
 On a cold resume, validate already checked/evidenced boxes with `checkpoint
 --existing-commit <actual-full-SHA>` (or its unambiguous Git subject match).
@@ -160,6 +219,28 @@ receipt carries `reject_reason`. Receipts also record `started_at` and `duration
 6. Repeat without stopping for a green box. If a real failure survives one fix,
    report it, retain reviewable work and release the owned lock.
 
+### Commit trailers
+
+Every harness commit that belongs to a tracker (bootstrap, plan, box
+checkpoint, phase bookkeeping, adoption, promotion) ends with this trailer block,
+in this order:
+
+```
+Orkest-Ticket: <tracker id, e.g. ORK-000009 or GDE-12>
+Session-Id: <native session id>
+```
+
+The value is the tracker's native id; a tracker without one uses its
+repository-relative path (a promotion keeps the pre-move path). The helpers add
+it: `orkest.py` passes `workflow-git.py commit --ticket <value>`, which inserts it
+before `Session-Id:` and never writes a second or an empty one. A hand-made
+commit for a tracker passes the same `--ticket`. Commits with no tracker (the
+simple route, doctor repairs, harness Update) carry no `Orkest-Ticket:`.
+Readers resolve a commit's ticket from this trailer first, then an id in the
+message, then `Session-Id`. History before the trailer has none: `doctor`
+reports such commits per tracker as `ticket-trailer-missing` (info) and
+`promote` returns them under `advisories`; neither ever fails.
+
 ## Phase boundary
 
 Use `qa-pass --phase N` to capture the complete owned phase-base diff and actual
@@ -198,6 +279,14 @@ the exact promotion files and runs `workflow-git.py check-complete`. The helper
 passes its executed test receipts directly to the checker; an absent external
 rail does not waive the skill's own verification gate.
 
+Verify a box with the narrowest target that holds its tests (one test class,
+`tools.test_x.SomeTests`) and leave whole modules to the phase gate. For final
+verification run one gate over every phase, `gate run --phase all --name final
+-- <command naming every phase's modules>`, then `verify --phase N --gate <id>`
+once per phase. A covering gate counts for a phase only at HEAD, with that
+phase's own fingerprint, and when its command names every test target that
+proved the phase at its boundary (a module covers the classes inside it).
+
 Before promotion, finish owned implementation and tracked bookkeeping, reconcile
 the exact changed-path inventory with Git and verify the final implementation.
 Create a missing reference from verified source rather than asking a routine
@@ -225,13 +314,22 @@ usage at run/phase boundaries through the available host tool or the internal
 `bin/orkest.py budget --repo <absolute-root> --harness codex` helper. The helper
 uses only native initialize/initialized/account/rateLimits/read RPCs, without a
 model call, login, reset, credit action, thread creation or settings change.
-An installed `orkest-budget.json` configures 80% warning/90% reserve defaults.
-Actual Codex bucket/window facts win; missing, stale, null or unavailable values
-are UNKNOWN, not zero or an assumed five-hour quota. Short sanitized caching
-avoids repeated service calls. Other harnesses do not query the Codex account.
+An installed `orkest-budget.json` sets the account thresholds. The release default
+warns at 80% used and stops at 98% used. Existing files keep their configured
+thresholds. A missing `reserve_action` means `stop`. With `warn`, the percentage
+reserve is advisory. Provider limits and actual context safeguards apply in both modes.
+
+Report the source and observation time, each primary/secondary window's duration,
+reset, used percentage and remaining percentage (`100 - used`), and the window
+that triggered the warning. Slot names do not imply five-hour or weekly periods.
+These are the API's reports, not independent verification of the current UI's
+account/allowance. A conflicting UI/reset observation is disputed; do not invert
+the API figure or insist the user is out of allowance. Missing, stale, null or
+unavailable values are UNKNOWN, never zero. Short sanitized caching avoids
+repeated service calls. Other harnesses do not query the Codex account.
 
 The runner checks before acquiring a start lock and at safe next/phase boundaries;
-it does not interrupt TDD or an atomic source checkpoint. A configured reserve
+it does not interrupt TDD or an atomic source checkpoint. A configured explicit reserve
 stop records its reason, preserves phases/verification/index and releases only
 the caller's lock. Resume normally when quota/policy permits. Explicit user
 policy changes remain authoritative; never bypass a stop on your own. Dry and
@@ -294,6 +392,7 @@ Evidence may carry a short qualifier: `evidence (scope): ...`. `inspect` also li
 legacy tracker locks, the caller's own included) for tools that preview an update without taking a
 lock. A foreign writer lock names its session and its idle time; a lock
 held by a running session is waited for, never cleared, and one idle past the stale window is recovered by the next write.
+The heartbeat moves with the owner's helper calls, so a long idle time can still be a live session working between calls.
 Update also writes nothing while a merge, rebase, cherry-pick, revert or bisect is
 unfinished in the checkout (status `git-operation`); finish or abort it, then rerun.
 
@@ -328,7 +427,9 @@ repair defers. It never stamps a marker to conceal an incomplete transaction.
 
 The safe set is deliberately narrow: clean files with one local link destination,
 an existing unique frontmatter identity plus an otherwise matching H1 missing
-only that ID, and the adapter's owned hook changes. Keep explicit disables,
+only that ID, the adapter's owned hook changes, and harness sections that older
+bookkeeping repeated in CONTEXT/TODO/README (each merged into its first
+occurrence, a tracker keeping its latest line). Keep explicit disables,
 empty event arrays and local handlers. Preserve dirty/untracked files, malformed
 groups, conflicting identities and ambiguous destinations. Revalidate old,
 zero-ahead class A branches and worktree ownership immediately before `git branch
@@ -350,10 +451,10 @@ permissions. Keep procedure storage portable and preserve local custom content.
 
 Policy: one lane is one branch in one worktree. Lanes merge only into the
 integration branch, never into each other. Merged means removed: the lane's own
-worktree (`git worktree remove`, never `--force`) and its branch (`git branch -d`,
-never `-D`). A submodule pin comes only from the submodule's trunk, and the
-shared main checkout stays on the integration branch. Remote branches are only
-reported; deleting one on the remote needs an explicit yes from the person.
+worktree and its branch, through `doctor git --fix` (below), never by hand. A
+submodule pin comes only from the submodule's trunk, and the shared main checkout
+stays on the integration branch. Remote branches are only reported; deleting one
+on the remote needs an explicit yes from the person.
 
 A session that creates a worktree by hand records its owner so a later check can
 tell finished from abandoned:
@@ -362,17 +463,17 @@ The stamp lives in git's own admin directory for that worktree, so removing the
 worktree removes it.
 
 `/orkest doctor git` (`bin/orkest.py doctor git --repo <root>`) is the git-only
-scope: no docs scan, read-only, one batched pass per repository (the repo, every
+scope: no docs scan, read-only without `--fix`, one batched pass per repository (the repo, every
 submodule's real repository and `.orkest/forks.json` `siblings`, or `--sibling`).
 It measures lanes against the trunk (`--trunk`, `.orkest/forks.json` `trunk`,
 `.orkest/branches.json` integration, then origin's default). Classes:
 
 | Class | Meaning | Action |
 |---|---|---|
-| REAP | merged into trunk, owner gone or no worktree, past the grace period (default 24 h, `--grace-hours`) | propose removal; one batched confirm |
+| REAP | merged into trunk (by ancestry, or every commit as a cherry-picked copy), owner gone or no worktree, past the grace period (default 24 h, `--grace-hours`) | listed as `WOULD REMOVE`; `doctor git --fix` removes it |
 | PARK | unmerged and the owner is gone or idle over 7 days | suggest tag `parked/<branch>`, then delete; per-branch confirm |
 | ASK | unmerged, owner idle 1-7 days | ask the person |
-| KEEP | owner live, worktree dirty or locked, inside the grace period, or checked out in the main checkout | none |
+| KEEP | owner live, worktree dirty or locked, inside the grace period, checked out in the main checkout, or merged with commits on no remote | none |
 
 A zero-ahead branch is not dead: a lane created a minute ago from the trunk is
 zero-ahead, so liveness plus the grace period are always required. Liveness
@@ -385,10 +486,54 @@ only when its cwd is inside this repository.
 The report also lists stale worktree records, submodule pins that are not on the
 submodule's trunk, lane-into-lane merges and lanes whose upstream is the trunk.
 
+Merged is not the same as safe to remove: work can be merged into a trunk that
+was never pushed. The report counts, per branch, the commits that are on no
+remote (`local_only`; a repository without any remote reports none). A merged
+lane that has such commits is KEEP, never REAP; a protected branch that has
+them is listed as `LOCAL`. It also gives the number of stashes per repository
+(`STASH`) and a submodule pin that is on the trunk but behind its tip
+(`PIN_BEHIND`, with the distance), counted apart from pins off the trunk. Push,
+pin or deliberately drop that work before removing a lane or a worktree.
+
 The scan skips `git status` on worktrees because it costs about 0.6 s each on a
 large tree; REAP/PARK rows then say "not yet checked clean". Add `--verify` to
-prove each worktree clean (parallel; slow on large trees). A later fix must
-re-prove every claim right before acting; this release never deletes anything.
+prove each worktree clean (parallel; slow on large trees).
+
+`doctor git --fix` removes the REAP lanes, one at a time, and re-proves every
+claim right before acting. For each lane it:
+
+1. Scans again with `--verify` facts; the lane must still be REAP. The main
+   checkout (the first `git worktree list` entry) and the worktree the run
+   starts from are never lanes, whichever worktree runs it.
+2. Checks the worktree is still registered, unlocked and clean, and that no
+   other worktree, the main checkout or a nested `.git` lies inside it.
+3. Checks every submodule checkout is clean, has its HEAD on a remote-tracking
+   ref, has no ref of any kind (branch, tag, other) reaching a commit on no
+   remote and has no stash. Checkouts git cannot list refuse the lane.
+4. Proves the merge again: `merge-base --is-ancestor`, or `git cherry` for a
+   copies lane.
+5. Finds every link (symlink or junction) inside the worktree without
+   following one. A folder it cannot list, a reparse point that is not a
+   readable link, or a link git tracks refuses the lane.
+6. Appends a record to `<git common dir>/orkest/removed.ndjson`. If it cannot
+   be written, nothing is removed.
+7. Removes the links as links and checks each target is unchanged.
+8. Proves the worktree clean once more, then runs `git worktree remove`, with
+   `--force` only for a worktree whose
+   submodule checkouts passed step 3.
+9. Deletes the branch with `git update-ref -d refs/heads/<branch> <tip>`, so a
+   branch that moved since step 4 is kept.
+
+Any failed check before step 7 leaves that lane untouched and prints a
+`REFUSED` line with the reason; a git timeout is a refusal too. The run goes
+on to the next lane. A failure in step 7 or 8 after a link went prints
+`PARTIAL` with the links already removed; the worktree and branch stay.
+Cloud-synced folders refuse. `doctor git --restore <branch>`
+recreates a removed branch from the log at its tip; `git worktree add` brings
+the worktree back. A promoted run marks its stamped worktree `finished`, and
+startup in the main checkout says how many finished worktrees are waiting.
+Never remove a worktree by hand: a recursive delete follows junctions and has
+emptied a main checkout's `node_modules`.
 
 Inside Claude Code, the agent calls the app's `list_sessions` tool with archived
 sessions included and writes `{schema: 1, source: "ccd-list-sessions", scannedAt,

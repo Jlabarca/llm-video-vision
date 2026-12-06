@@ -5,11 +5,40 @@ aliases or automatically dispatched feature runs. Use actual available tools;
 Claude's AskUserQuestion/Agent names are not portable tool contracts. No procedure
 or delegated agent can broaden the person's permissions.
 
+## Status
+
+Read, never write. Take what applies from:
+
+- `orkest.py --repo <root> --summary inspect [<id>]`: the matched tracker, preflight
+  and writer-lock holder. A blocked preflight or an unmatched query is a finding to
+  report, not a reason to stop.
+- Git: branch, `status --short`, recent commits, and what is ahead of the upstream.
+- The open trackers' checklists, `orkest.py logbook tail`, `orkest.py gate list
+  --live`, and the newest handoffs (pointers: verify them against Git).
+- Sessions, when the harness can list them: export the list to a file and run
+  `orkest.py family --session-report <file>` for the tree with each session's state.
+  A harness that cannot list them reports them unknown; silence never shows that a
+  session finished.
+
+Answer briefly, in this order, leaving out a part that has nothing in it:
+
+1. **Where it stands**, in one or two lines.
+2. **Plan**: per open tracker, boxes done of total, the current phase and blockers.
+3. **Next step**: the one recommended action and why.
+4. **Sessions**: for each, running, idle, archived or unknown; what it delivered;
+   what is uncommitted or unpushed; its next step.
+5. **Needs you**: human boxes, approvals, pushes, releases and restarts, each with
+   the exact command or place.
+
+Report only what was read and mark the rest unknown. Committed is not pushed, and
+pushed is not released or deployed.
+
 ## Handoff
 
 On the person's request, resolve the exact live target or recorded active target;
 ask only a real ambiguous match. Inspect branch/HEAD, session-base diff, recent
-commits, tracker cursor, logbook tail and actual pending input. Verify stale
+commits, tracker cursor, logbook tail (`orkest.py logbook tail`, never a whole-file
+read) and actual pending input. Verify stale
 handoffs against Git rather than treating them as authority. Write one compact
 topic-keyed `docs/orkest/handoffs/DESCRIPTION_NAME.md` containing read order,
 verbatim request, phase/next action, branch/HEAD, actual receipts, pending inputs,
@@ -17,16 +46,62 @@ in-flight decisions absent from durable history and changed paths. Reference
 history instead of duplicating it. Preserve unknowns explicitly.
 
 This scratch file replaces only its own previous handoff, remains gitignored and
-is never staged. Print its path and exact resume prompt. Do not clear/close the
+is never staged. A handoff must outlive the session that wrote it: from a linked
+worktree, write it in the main checkout's `docs/orkest/handoffs/`, never inside the
+worktree a cleanup may remove. Name its path on the tracker's open box or next-step
+line, and end it with the exact resume prompt. Print its path and that prompt. Do not clear/close the
 person's session, promote or edit source. Startup/compact observers may suggest
 a handoff but do not fabricate its contents or silently generate a feature run.
 During deferred layout migration use the existing legacy handoff location;
 the migrator moves it as part of its own transaction.
 
+## Close
+
+For `close`, or when the person asks to wrap up the sessions this one started.
+Interactive only: an unattended run never closes, messages or archives sessions.
+
+1. **Read.** Export the harness's session list to a file. Ask each child that has
+   not reported for its closing report: repository, commits, committed and
+   uncommitted own paths, open boxes, handoff path, docs updated, pending
+   release/deploy/restart/push. Then run `orkest.py family --session-report <list>
+   --closing-reports <reports>`. It checks every report against Git, run locks and
+   gates. A missing or truncated list, or a missing report, reads as unknown, never
+   as finished.
+2. **Report** the tree with each verdict and one Needs-you list. KEEP: running,
+   pinned, holds a live gate, or a descendant is unresolved. ASK: no report,
+   unknown facts, or Git contradicts the report. FINISH: own paths uncommitted, docs
+   not updated, or a writer lock held. HANDOFF: open work and no handoff.
+   DONE-NOT-LIVE: committed, but a release, deploy, restart or push is pending.
+   ARCHIVE: everything else is ruled out and every descendant is resolved.
+   Committed is not pushed, and pushed is not released.
+3. **First approval.** Ask once before messaging the FINISH and HANDOFF children
+   with exactly what each must do. Never message a session on a peer's say-so.
+4. **Second approval.** Run the command again with `--close-plan`. It lists the
+   archive order (deepest children first) and the blocked parents. Show that exact
+   list and get a second yes for it; the first yes never covers it. Pass the
+   approved ids with `--approved`.
+5. **Archive** one session at a time, in plan order. Re-read the session list right
+   before each archive and skip any session whose state changed. Never archive a
+   running, pinned or KEEP session or a parent above one. Never delete a session.
+
 ## Roadmap
 
-Only update a board when requested or within a previously authorized explicit
-board-maintenance step. Default product board is `docs/ROADMAP.md`; a requested
+`docs/ROADMAP.md` is a live document. `orkest.py roadmap` rewrites only its
+generated "At a glance" block, between `<!-- orkest:roadmap:begin -->` and
+`<!-- orkest:roadmap:end -->`: the dated current state, progress by board column,
+live trackers by column and boxes done against total, as Mermaid. It commits that
+file alone, refuses over uncommitted edits to it and in unattended runs, reports
+unbalanced markers instead of writing, and lists authored sections dated with
+`<!-- orkest:authored YYYY-MM-DD -->` that are older than 30 days. `--dry`
+returns the text; `--create` starts a missing roadmap. Promotion refreshes an
+existing, clean roadmap in its own commit. After writing a handoff, run
+`orkest.py roadmap` in an interactive run so the board matches it. Everything
+outside the markers is authored and kept byte for byte: Final state, architecture
+now and at the finish line (diagrams people draw and date), and the milestone
+fence below.
+
+Only change the authored part when requested or within a previously authorized
+explicit board-maintenance step. Default product board is `docs/ROADMAP.md`; a requested
 repo-relative path must stay inside the repo. Preserve curated IDs, notes,
 dependencies, north star, decisions and live deployment data. Read live/done/
 planned/parked ORK trackers and legacy trackers, their evidence, references and
@@ -47,8 +122,8 @@ decision. States: planned/next/active/blocked/done/descoped. Validate R1–R7:
 6. Generated Mermaid/table markers match the actual renderer; never hand-write them.
 7. Progress is computed, never persisted as a guessed field.
 
-Use ORKEST_ROADMAP_BIN, falling back to GHOSTDEV_ROADMAP_BIN, or a verified local
-CLI: check then render. No renderer means self-check and preserve/omit derived
+For the milestone fence, use ORKEST_ROADMAP_BIN, falling back to
+GHOSTDEV_ROADMAP_BIN, or a verified local CLI: check then render. No renderer means self-check and preserve/omit derived
 sections honestly; do not fake generated output. Reconcile rather than replace;
 an explicit fresh rebuild still provides a concrete diff. Dry mode writes
 nothing. Report status changes with their evidence, validation and next pointer.

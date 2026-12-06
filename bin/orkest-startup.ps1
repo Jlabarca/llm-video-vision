@@ -1,5 +1,6 @@
 #!/usr/bin/env pwsh
-param([string]$Harness)
+[CmdletBinding(PositionalBinding = $false)]
+param([string]$Harness, [Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest)
 $ErrorActionPreference = 'Stop'
 # Prefer Python 3.8+ (Update needs it); a shim that resolves to an older 3.x is used only when nothing newer exists.
 $py = $null
@@ -19,6 +20,7 @@ foreach ($minor in 8, 0) {
 if (-not $py) { [Console]::Error.WriteLine('Orkest startup: Python 3 unavailable; upgrade deferred'); exit 0 }
 $forward = @()
 if ($Harness) { $forward += @('--harness', $Harness) }
+if ($Rest) { $forward += $Rest }  # --repo, --update, --dry ...: the same arguments the POSIX twin passes as "$@"
 $inputText = if ([Console]::IsInputRedirected) { [Console]::In.ReadToEnd() } else { '' }
 $inputText | & $py -B (Join-Path $PSScriptRoot 'orkest-startup.py') @forward
 exit $LASTEXITCODE

@@ -9,7 +9,7 @@ from pathlib import PurePosixPath
 # KEY-N instead: an unpadded number from the same counter, so ROM-82 aliases ORK-000082.
 LEGACY_ID = r'ORK-[0-9]{6}'
 KEY = r'(?!ORK\b)[A-Z][A-Z0-9]{1,5}'
-ID = r'(?:' + LEGACY_ID + r'|' + KEY + r'-[1-9][0-9]*)'
+ID = r'(?:' + LEGACY_ID + r'|(?:ORK|' + KEY + r')-[1-9][0-9]*)'
 KEY_FILE = 'docs/orkest/.key'
 NAME = r'[A-Z][A-Z0-9_-]*'
 SHA = r'[0-9a-fA-F]{40}'
@@ -115,19 +115,32 @@ def tracker_layout(path):
     return None
 
 
+FENCE_OPEN = re.compile(r'^\s{0,3}(`{3,}|~{3,})')
+FENCE_CLOSE = re.compile(r'^\s{0,3}(`{3,}|~{3,})\s*$')
+
+
+def fence_step(line, fence):
+    """(is_delimiter, fence after `line`) for CommonMark fences; `fence` is the open opener or None.
+
+    Any `` ``` ``/`~~~` run opens; only a run of the opener's character, at least as long, followed by
+    whitespace alone closes it, so a ```` ```python ```` line inside an open fence is fenced content."""
+    if fence is None:
+        match = FENCE_OPEN.match(line)
+        return (True, match.group(1)) if match else (False, None)
+    match = FENCE_CLOSE.match(line)
+    if match and match.group(1)[0] == fence[0] and len(match.group(1)) >= len(fence):
+        return True, None
+    return False, fence
+
+
 def _content_lines(text):
     """Ignore fenced examples, including fences within checklist sections."""
     fence = None
     for line in text.splitlines():
-        match = re.match(r'^\s{0,3}(`{3,}|~{3,})', line)
-        if match:
-            token = match.group(1)
-            if fence is None:
-                fence = token
-            elif token[0] == fence[0] and len(token) >= len(fence):
-                fence = None
-            continue
-        if fence is None:
+        delimiter, fence_after = fence_step(line, fence)
+        inside = fence is not None or delimiter
+        fence = fence_after
+        if not inside:
             yield line
 
 
@@ -293,10 +306,10 @@ def same_id(query, identity, key=None):
     query, identity = query.upper(), identity.upper()
     if query == identity:
         return True
-    if not key or not re.fullmatch(ID, query) or not re.fullmatch(ID, identity):
+    if not re.fullmatch(ID, query) or not re.fullmatch(ID, identity):
         return False
-    return ({query.split('-')[0], identity.split('-')[0]} == {'ORK', key} and
-            id_number(query) == id_number(identity))
+    prefixes = {query.split('-')[0], identity.split('-')[0]}
+    return id_number(query) == id_number(identity) and (prefixes == {'ORK'} or prefixes == {'ORK', key})
 
 
 def resolve_target(query, trackers, active_tracker=None, key=None):
@@ -311,8 +324,8 @@ def resolve_target(query, trackers, active_tracker=None, key=None):
     def choose(matches, reason):
         if len(matches) == 1:
             identity = matches[0]['id']
-            if identity and sum(t['id'] == identity for t in live) > 1:
-                matches = [t for t in live if t['id'] == identity]
+            if identity:
+                matches = [t for t in live if t['id'] and same_id(t['id'], identity, key)]
         return result('run' if len(matches) == 1 else 'ask', matches, reason)
 
     # An id-shaped query is an identity unless it names a live tracker (`cache-2`); a malformed
@@ -476,4 +489,120 @@ def allocate_id(counter, existing_ids, key=None):
         counter += 1
     if limit and counter > limit:
         raise ValueError('ID space exhausted')
-    return dict(id=key + '-' + str(counter) if key else 'ORK-%06d' % counter, next_counter=counter + 1)
+    return dict(id='%s-%d' % (key or 'ORK', counter), next_counter=counter + 1)
+
+
+def _section_lines(text):
+    """(lines with endings, newline, [(start, end, heading)]) for `## ` sections outside fences."""
+    newline = '\r\n' if '\r\n' in text else '\n'
+    lines = text.splitlines(keepends=True)
+    sections, fence, current = [], None, None
+    for index, line in enumerate(lines):
+        delimiter, fence_after = fence_step(line, fence)
+        inside = fence is not None or delimiter
+        fence = fence_after
+        if not inside and line.startswith(('## ', '# ')):
+            if current:
+                sections.append((current[0], index, current[1]))
+                current = None
+            if line.startswith('## '):
+                current = (index, line[3:].strip())
+    if current:
+        sections.append((current[0], len(lines), current[1]))
+    return lines, newline, sections
+
+
+def _body_end(lines, start, end):
+    """Index just after the last nonblank line of a section (just after its heading when empty)."""
+    last = start + 1
+    for index in range(start + 1, end):
+        if lines[index].strip():
+            last = index + 1
+    return last
+
+
+def _is_marker_bullet(line, marker):
+    """The tracker's own bullet starts with the marker (`- [KEY-N:` or `- **[KEY-N:`); a mid-line mention is prose."""
+    return line.startswith(('- ' + marker, '- **' + marker))
+
+
+def upsert_section(text, heading, marker, line):
+    """One bullet per marker inside the first `## heading` section; all other text is kept byte for byte."""
+    lines, newline, sections = _section_lines(text)
+    found = [section for section in sections if section[2] == heading]
+    if not found:
+        return text.rstrip('\r\n') + newline * 2 + '## ' + heading + newline * 2 + line + newline
+    start, end, _ = found[0]
+    for index in range(start + 1, end):
+        if _is_marker_bullet(lines[index], marker):
+            lines[index] = line + newline
+            return ''.join(lines)
+    last = _body_end(lines, start, end)
+    if last == start + 1:
+        lines[last:last] = [newline, line + newline]
+    else:
+        if not lines[last - 1].endswith(('\n', '\r')):
+            lines[last - 1] += newline
+        lines.insert(last, line + newline)
+    return ''.join(lines)
+
+
+def drop_section_line(text, heading, marker):
+    """Remove the marker's bullet from the first `## heading` section; drop a section left without content."""
+    lines, newline, sections = _section_lines(text)
+    found = [section for section in sections if section[2] == heading]
+    if not found:
+        return text
+    start, end, _ = found[0]
+    kept = [index for index in range(start + 1, end)
+            if not _is_marker_bullet(lines[index], marker)]
+    if len(kept) == end - start - 1:
+        return text
+    if any(lines[index].strip() for index in kept):
+        return ''.join(lines[:start + 1] + [lines[index] for index in kept] + lines[end:])
+    return ''.join(lines[:start] + lines[end:])
+
+
+def merge_repeated_sections(text, headings):
+    """Fold later repeats of each heading into its first section; a tracker keeps its last bullet, other lines once."""
+    for heading in headings:
+        lines, newline, sections = _section_lines(text)
+        found = [section for section in sections if section[2] == heading]
+        if len(found) < 2:
+            continue
+        merged, keys = [], {}
+        for start, end, _ in found:
+            fence = None
+            for line in lines[start + 1:_body_end(lines, start, end)]:
+                body = line.rstrip('\r\n')
+                delimiter, fence_after = fence_step(line, fence)
+                if delimiter or fence is not None:
+                    # Fenced blocks are foreign content: kept verbatim and in place, never deduped or keyed.
+                    fence = fence_after
+                    merged.append(body)
+                    continue
+                if not line.strip():
+                    continue
+                match = re.match(r'- \[([^\]:]+):', body)
+                key = ('tracker', match.group(1)) if match else ('line', body)
+                if key in keys:
+                    merged[keys[key]] = body
+                else:
+                    keys[key] = len(merged)
+                    merged.append(body)
+        drop = {index for start, end, _ in found[1:] for index in range(start, end)}
+        first_start, first_end, _ = found[0]
+        out = []
+        for index, line in enumerate(lines):
+            if index == first_start:
+                out.extend(['## ' + heading + newline, newline] + [body + newline for body in merged])
+                if any(i not in drop for i in range(first_end, len(lines))):
+                    out.append(newline)
+            elif first_start < index < first_end or index in drop:
+                continue
+            else:
+                out.append(line)
+        text = ''.join(out)
+        while text.endswith(newline * 2):
+            text = text[:-len(newline)]
+    return text

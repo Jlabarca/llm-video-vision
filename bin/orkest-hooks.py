@@ -155,7 +155,8 @@ def resolve_runner(hook):
 def run_policy(argv, payload_text, env):
     try:
         r = subprocess.run(argv, input=payload_text.encode("utf-8"), stdout=subprocess.PIPE,
-                           stderr=subprocess.PIPE, cwd=REPO_ROOT, env=env)
+                           stderr=subprocess.PIPE, cwd=REPO_ROOT, env=env,
+                           creationflags=0x08000000 if os.name == "nt" else 0)
     except OSError as e:
         return 127, "", str(e)
     return (r.returncode, r.stdout.decode("utf-8", "replace"),

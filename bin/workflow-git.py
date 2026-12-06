@@ -48,9 +48,14 @@ def exact_paths(repo, values):
 
 
 def preflight(repo, branch):
-    actual = git(repo, 'symbolic-ref', '--quiet', '--short', 'HEAD').stdout.strip()
+    # A detached checkout answers 'HEAD', which git refuses as a branch name, so it can only be asked for by name.
+    actual = git(repo, 'symbolic-ref', '--quiet', '--short', 'HEAD', check=False).stdout.strip() or 'HEAD'
     if actual != branch:
         raise ValueError('Wrong branch: expected %s, got %s' % (branch, actual))
+    if actual == 'HEAD':
+        own = Path(git(repo, 'rev-parse', '--absolute-git-dir').stdout.strip()).resolve()
+        if own == (repo / git(repo, 'rev-parse', '--git-common-dir').stdout.strip()).resolve():
+            raise ValueError('Wrong branch: a detached HEAD takes commits only in a linked worktree')
     if git(repo, 'diff', '--name-only', '--diff-filter=U').stdout:
         raise ValueError('Unresolved merge conflicts')
     return git(repo, 'rev-parse', 'HEAD').stdout.strip()
@@ -76,6 +81,49 @@ def restore_entries(repo, paths, entries):
                        capture_output=True, check=True)
 
 
+TICKET = 'Orkest-Ticket'
+TRAILER = re.compile(r'^[A-Za-z][A-Za-z0-9-]*: \S')
+HARNESS_SUBJECT = re.compile(r'^(feat|fix|polish|refactor|docs|test)\(orkest\): ')
+
+
+def has_ticket(message):
+    return re.search(r'(?mi)^' + TICKET + r':', message) is not None
+
+
+def with_ticket(message, ticket):
+    """Name the ticket in the message's trailer block, before Session-Id; never twice, never empty."""
+    if ticket is None:
+        return message
+    ticket = ticket.strip()
+    if not ticket or '\n' in ticket or '\r' in ticket:
+        raise ValueError('An Orkest-Ticket value must be one nonblank line')
+    if has_ticket(message):
+        return message
+    body = message.rstrip('\n')
+    paragraphs = body.split('\n\n')
+    lines = paragraphs[-1].split('\n')
+    line = TICKET + ': ' + ticket
+    if len(paragraphs) > 1 and all(TRAILER.match(item) for item in lines):
+        at = next((i for i, item in enumerate(lines) if item.lower().startswith('session-id:')), len(lines))
+        lines.insert(at, line)
+        paragraphs[-1] = '\n'.join(lines)
+    else:
+        paragraphs.append(line)
+    return '\n\n'.join(paragraphs) + message[len(body):]
+
+
+def ticket_advisory(repo, ticket, tracker):
+    """Harness commits of this tracker without the trailer. Advisory: history before the trailer has none."""
+    raw = git(repo, 'log', '--follow', '--format=%x1e%H%x1f%B', '--', tracker, check=False).stdout
+    missing = []
+    for record in filter(None, raw.split('\x1e')):
+        head, _, message = record.partition('\x1f')
+        if HARNESS_SUBJECT.match(message) and not has_ticket(message):
+            missing.append(head.strip())
+    return {'code': 'ticket-trailer-missing', 'ticket': ticket, 'tracker': tracker,
+            'missing': missing, 'severity': 'info'}
+
+
 def run(args):
     repo = Path(args.repo).resolve()
     root = Path(git(repo, 'rev-parse', '--show-toplevel').stdout.strip()).resolve()
@@ -90,6 +138,8 @@ def run(args):
                    if args.message_file else args.message)
         if not re.match(r'^(feat|fix|polish|refactor|docs|test)(\([^\n)]+\))?: .+', message):
             raise ValueError('Commit message must use the project commit taxonomy')
+        # Programmatic callers may build the namespace without the optional trailer argument.
+        message = with_ticket(message, getattr(args, 'ticket', None))
         status = git(repo, 'status', '--porcelain', '--untracked-files=all', '--', *paths).stdout
         if args.no_commit:
             return {'preview': True, 'head': before, 'status': status}
@@ -149,7 +199,11 @@ def run(args):
         if path not in paths:
             raise ValueError('Required artifact must be included in --paths: ' + path)
         git(repo, 'cat-file', '-e', head + ':' + path)
-    return {'complete': True, 'commit': head}
+    result = {'complete': True, 'commit': head}
+    ticket, tracker = getattr(args, 'ticket', None), getattr(args, 'tracker', None)
+    if ticket and tracker:
+        result['advisories'] = [ticket_advisory(repo, ticket.strip(), exact_paths(repo, [tracker])[0])]
+    return result
 
 
 def main(argv=None):
@@ -166,11 +220,14 @@ def main(argv=None):
             messages = p.add_mutually_exclusive_group(required=True)
             messages.add_argument('--message')
             messages.add_argument('--message-file')
+            p.add_argument('--ticket', help='Add an Orkest-Ticket trailer: the tracker id, else its repository path')
         if action == 'audit-diff':
             p.add_argument('--base', required=True)
         if action == 'check-complete':
             p.add_argument('--commit', required=True)
             p.add_argument('--required', nargs='+', required=True)
+            p.add_argument('--ticket', help="Report this tracker's harness commits lacking Orkest-Ticket (advisory)")
+            p.add_argument('--tracker', help='The tracker path whose history --ticket inspects')
         if action in ('commit', 'check-complete'):
             p.add_argument('--no-commit', action='store_true')
     try:

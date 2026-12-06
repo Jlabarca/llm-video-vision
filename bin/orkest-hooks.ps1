@@ -37,6 +37,7 @@ foreach ($a in @($py | Select-Object -Skip 1)) { [void]$psi.ArgumentList.Add($a)
 [void]$psi.ArgumentList.Add($script)
 foreach ($a in $args) { [void]$psi.ArgumentList.Add([string]$a) }
 $psi.UseShellExecute = $false
+$psi.CreateNoWindow = $true
 $psi.RedirectStandardInput = $true
 $p = [System.Diagnostics.Process]::Start($psi)
 $stdin = [Console]::OpenStandardInput()

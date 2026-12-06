@@ -48,8 +48,15 @@ if (-not $target) {
 if (-not $sessionId) { $sessionId = 'nosession' }
 if (-not $target) { Write-HookLog 'noop' 'no target path'; exit 0 }
 
-# 2. Impl-path classification: code ext AND not a test path.
+# 1b. Retired logbook: after the layout migration docs/LOGBOOK.md is no longer read; warn, never block.
 $norm = ($target -replace '\\', '/')
+if ((($norm -ceq 'docs/LOGBOOK.md') -or $norm.EndsWith('/docs/LOGBOOK.md', [System.StringComparison]::Ordinal)) -and
+    (Test-Path (Join-Path $RepoRoot 'docs/orkest/.layout'))) {
+    [Console]::Error.WriteLine("[tdd-gate] $target - docs/LOGBOOK.md was retired by the Orkest layout; append entries to docs/orkest/LOGBOOK.md instead. [warn]")
+    Write-HookLog 'warn' "legacy logbook write: $target"; exit 1
+}
+
+# 2. Impl-path classification: code ext AND not a test path.
 $ext = ([System.IO.Path]::GetExtension($norm)).ToLower()
 $codeExts = @('.cs', '.ts', '.tsx', '.js', '.jsx', '.py')
 $isTestPath = ($norm -match '(?i)(^|/)(tests?|__tests__)/') -or `

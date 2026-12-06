@@ -28,11 +28,25 @@ def now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 
+REPLACE_ATTEMPTS = 8  # Windows refuses a replace while a reader holds the target open; it clears in milliseconds
+
+
 def write_atomic(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + '.' + uuid.uuid4().hex[:6] + '.tmp')
     temp.write_bytes(data)
-    os.replace(str(temp), str(path))
+    for attempt in range(REPLACE_ATTEMPTS):
+        try:
+            os.replace(str(temp), str(path))
+            return
+        except PermissionError:
+            if attempt == REPLACE_ATTEMPTS - 1:
+                try:
+                    temp.unlink()
+                except OSError:
+                    pass
+                raise
+            time.sleep(0.05 * (attempt + 1))
 
 
 def write_json(path, value):
@@ -119,6 +133,15 @@ def diff_hash(repo):
     """Hash of tracked changes against HEAD: moves when source is edited during a run."""
     result = subprocess.run(['git', '-C', str(repo), 'diff', 'HEAD', '--no-ext-diff', '--binary'], capture_output=True)
     return hashlib.sha256(result.stdout).hexdigest() if result.returncode == 0 else ''
+
+
+def is_ancestor(repo, first, second):
+    """True when commit `first` is an ancestor of (or equal to) `second`."""
+    try:
+        return subprocess.run(['git', '-C', str(repo), 'merge-base', '--is-ancestor', first, second],
+                              capture_output=True, timeout=60).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def head_of(repo, attempts=5):
@@ -235,26 +258,53 @@ def release_active(root, meta):
             pass
 
 
+SLOW_SPAWN_S = 1.0
+
+
+def spawn_latency():
+    """Seconds to start and finish one `git --version`: the cost every test subprocess pays on this host."""
+    started = time.monotonic()
+    try:
+        subprocess.run(['git', '--version'], capture_output=True, timeout=60,
+                       creationflags=0x08000000 if os.name == 'nt' else 0)  # CREATE_NO_WINDOW
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return round(time.monotonic() - started, 2)
+
+
 def build_verdict(repo, rundir, meta, runtime, code, outcome_hint=None, started_at=None):
     text = read_log(rundir)
     counts = runtime.test_counts(text)
     head_end = head_of(repo)
     flags = outcome_hint or {}
+    session = meta.get('session')
+    scoped = bool(meta.get('phase_fingerprint')) and not meta.get('phase_fingerprints')  # one phase; covering stays strict
+    tree_moved = (any(phase_fingerprint(repo, p, runtime, session) != fp for p, fp in meta['phase_fingerprints'].items())
+                  if meta.get('phase_fingerprints') else
+                  phase_fingerprint(repo, meta.get('phase'), runtime, session) != meta['phase_fingerprint']
+                  if meta.get('phase_fingerprint') else
+                  bool(meta.get('source_fingerprint')) and diff_hash(repo) != meta['source_fingerprint'])
+    head_moved = bool(meta['head_at_start']) and bool(head_end) and head_end != meta['head_at_start']
+    # Freshness by content (v0.1-467): a phase gate whose own files are unchanged survives another run's commits on
+    # top of its start. A gate without phase fingerprints (release, promotion, whole-tree) stays strict on HEAD.
+    tolerated = head_moved and scoped and not tree_moved and is_ancestor(repo, meta['head_at_start'], head_end)
     outcome, qualifying, reasons = classify(
         code, counts, meta['strict'], meta['skip_budget'], deadline_hit=flags.get('deadline', False),
         idle_hit=flags.get('idle', False), killed=flags.get('killed', False),
-        partial='TIERS PARTIAL' in text, head_moved=bool(meta['head_at_start']) and head_end != meta['head_at_start'],
-        head_unknown=bool(meta['head_at_start']) and not head_end,
-        tree_moved=(phase_fingerprint(repo, meta.get('phase'), runtime) != meta['phase_fingerprint']
-                    if meta.get('phase_fingerprint') else
-                    bool(meta.get('source_fingerprint')) and diff_hash(repo) != meta['source_fingerprint']))
+        partial='TIERS PARTIAL' in text, head_moved=head_moved and not tolerated,
+        head_unknown=bool(meta['head_at_start']) and not head_end, tree_moved=tree_moved)
     if flags.get('lost'):
         outcome, qualifying, reasons = 'supervisor-lost', False, ['supervisor-died-before-verdict']
     if flags.get('spawn_error'):
         outcome, qualifying, reasons = 'spawn-error', False, [flags['spawn_error']]
+    latency = dict(start=meta.get('spawn_latency_s'), end=spawn_latency())
+    slowest = max([value for value in latency.values() if value is not None] or [0])
+    if outcome in ('timeout', 'idle-timeout', 'supervisor-lost') and slowest > SLOW_SPAWN_S:
+        reasons = list(reasons) + ['slow-host:%gs' % slowest]
     started = datetime.datetime.fromisoformat(meta['started'])
     finished = datetime.datetime.now(datetime.timezone.utc)
-    duration = round((finished - started).total_seconds(), 1)
+    # Time spent queued for a slot is recorded apart; duration is the gate's own time.
+    duration = round((finished - started).total_seconds() - (meta.get('queued_s') or 0), 1)
     budget = meta.get('budget_s')
     return dict(
         schema=1, id=meta['id'], name=meta['name'], state='final', outcome=outcome, qualifying=qualifying,
@@ -263,9 +313,12 @@ def build_verdict(repo, rundir, meta, runtime, code, outcome_hint=None, started_
         over_budget=bool(budget) and duration > budget, tier=meta.get('tier'), phase=meta.get('phase'),
         box=meta.get('box'), project=meta.get('project'), head_at_start=meta['head_at_start'], head_at_end=head_end,
         source_fingerprint=meta.get('source_fingerprint'), phase_fingerprint=meta.get('phase_fingerprint'),
+        phases=meta.get('phases'), phase_fingerprints=meta.get('phase_fingerprints'),
         argv=meta['argv'], log='output.log',
         log_sha256=log_digest(rundir), log_tail='\n'.join(text.splitlines()[-40:]), host=meta.get('host'),
-        detached=meta.get('detached'), supersedes=meta.get('supersedes'), superseded_by=None)
+        detached=meta.get('detached'), supersedes=meta.get('supersedes'), superseded_by=None, spawn_latency_s=latency,
+        queue=meta.get('queue'), queued_s=meta.get('queued_s'), queue_takeover=meta.get('queue_takeover'),
+        started_child=meta.get('started_child'))
 
 
 def reconcile(repo, rundir, runtime):
@@ -285,18 +338,158 @@ def reconcile(repo, rundir, runtime):
         kill_tree(meta.get('child_pid'), meta.get('child_start'))
         write_verdict(rundir, build_verdict(repo, rundir, meta, runtime, -1, dict(lost=True)))
         release_active(rundir.parent, meta)
+        for slot in slot_paths():
+            release_slot(slot, meta['id'])
         return load(rundir / 'verdict.json')
     return None
+
+
+QUEUE_POLL_S = 0.5
+TAKEOVER_STALE_S = 10  # a takeover lock older than this belongs to a taker that died
+
+
+def queue_dir():
+    """Where the machine-wide gate slots live: ORKEST_GATE_QUEUE_DIR, else <system temp>/orkest-gate-queue."""
+    import tempfile
+    root = os.environ.get('ORKEST_GATE_QUEUE_DIR')
+    return Path(root) if root else Path(tempfile.gettempdir()) / 'orkest-gate-queue'
+
+
+def slots():
+    """ORKEST_GATE_SLOTS gates may run at once on this machine; 1 by default and never fewer."""
+    try:
+        return max(1, int(os.environ.get('ORKEST_GATE_SLOTS') or 1))
+    except ValueError:
+        return 1
+
+
+def slot_paths():
+    return [queue_dir() / ('slot-%d.json' % index) for index in range(slots())]
+
+
+def holders():
+    """Who holds each slot now: gate id, repository, name and age in seconds."""
+    rows = []
+    for slot in sorted(queue_dir().glob('slot-*.json')):
+        held = load(slot)
+        if held:
+            since = held.get('since_epoch')
+            rows.append(dict(slot=slot.name, id=held.get('id'), repo=held.get('repo'), name=held.get('name'),
+                             pid=held.get('pid'), age_s=round(time.time() - since, 1) if since else None))
+    return rows
+
+
+def claim(slot, holder):
+    try:
+        handle = os.open(str(slot), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        return False
+    os.write(handle, json.dumps(holder).encode('utf-8'))
+    os.close(handle)
+    return True
+
+
+def try_slot(meta, takeovers):
+    """The slot this supervisor now holds, or None when every slot is held by a live gate."""
+    queue_dir().mkdir(parents=True, exist_ok=True)
+    holder = dict(id=meta['id'], repo=meta['cwd'], name=meta['name'], pid=os.getpid(), start=proc_start(os.getpid()),
+                  since=now(), since_epoch=time.time())
+    for slot in slot_paths():
+        if claim(slot, holder):
+            return slot
+        held = load(slot)
+        if held is None:
+            try:
+                if time.time() - slot.stat().st_mtime > 10:
+                    slot.unlink()  # unreadable and old: a claimer died between create and write
+            except OSError:
+                pass
+            continue
+        if pid_alive(held.get('pid'), held.get('start')):
+            continue
+        # A dead holder: only the supervisor that creates the slot's takeover lock may replace it, so a live
+        # holder's file is never moved or removed by a taker that judged an older holder.
+        lock = slot.with_name(slot.name + '.takeover')
+        if not claim(lock, holder):
+            try:
+                stale = time.time() - lock.stat().st_mtime > TAKEOVER_STALE_S
+                if stale:
+                    lock.unlink()  # its taker died mid-takeover
+            except OSError:
+                stale = False
+            if not stale or not claim(lock, holder):
+                continue
+        try:
+            if (load(slot) or {}).get('id') != held.get('id'):
+                continue  # someone already took it over and claimed it
+            try:
+                slot.unlink()
+            except OSError:
+                continue
+            takeovers.append(held)
+            if claim(slot, holder):
+                return slot
+        finally:
+            try:
+                lock.unlink()
+            except OSError:
+                pass
+    return None
+
+
+def wait_for_slot(rundir, meta):
+    """(slot, facts) before the child starts. A gate inside a gated run is nested and does not queue; while every
+    slot is held the run is `queued`, keeps its heartbeat and honors cancel (facts then has cancelled=True)."""
+    if os.environ.get('ORKEST_GATE_SLOT_HELD'):
+        return None, dict(queue='nested', queued_s=0)
+    if meta.get('no_queue'):
+        return None, dict(queue='skipped', queued_s=0)
+    began, takeovers, waited, last_beat = time.time(), [], False, 0
+    while True:
+        slot = try_slot(meta, takeovers)
+        facts = dict(queue='waited' if waited else 'held', queued_s=round(time.time() - began, 1) if waited else 0)
+        if takeovers:
+            facts['queue_takeover'] = takeovers
+        if slot:
+            return slot, facts
+        if not waited:
+            waited = True
+            write_json(rundir / 'run.json', dict(meta, queue_state='queued', queued_since=now()))
+        tick = time.time()
+        if tick - last_beat >= HEARTBEAT_S:
+            (rundir / 'heartbeat').write_bytes(str(int(tick)).encode('ascii'))
+            last_beat = tick
+        if (rundir / 'cancel').exists():
+            return None, dict(facts, cancelled=True)
+        time.sleep(QUEUE_POLL_S)
+
+
+def release_slot(slot, gate_id):
+    """Remove the slot file only while it still names this gate."""
+    if slot and (load(slot) or {}).get('id') == gate_id:
+        try:
+            slot.unlink()
+        except OSError:
+            pass
 
 
 def supervise(rundir, runtime):
     """Run the child, keep the heartbeat, enforce deadlines and always leave a verdict behind."""
     meta = load(rundir / 'run.json')
     repo = Path(meta['cwd'])
+    slot, queue = wait_for_slot(rundir, meta)
+    meta = dict(meta, **{key: value for key, value in queue.items() if key != 'cancelled'},
+                queue_state='cancelled' if queue.get('cancelled') else 'started', started_child=now())
+    write_json(rundir / 'run.json', meta)
     log = (rundir / 'output.log').open('wb')
-    kwargs = {}
+    if queue.get('cancelled'):
+        log.close()
+        write_verdict(rundir, build_verdict(repo, rundir, meta, runtime, -1, dict(killed=True)))
+        release_active(rundir.parent, meta)
+        return 0
+    kwargs = dict(env=dict(os.environ, ORKEST_GATE_SLOT_HELD=meta['id']))
     if os.name == 'nt':
-        kwargs['creationflags'] = 0x00000200  # CREATE_NEW_PROCESS_GROUP
+        kwargs['creationflags'] = 0x00000200 | 0x08000000  # CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW (no visible console tab)
     else:
         kwargs['start_new_session'] = True
     flags = {}
@@ -308,6 +501,7 @@ def supervise(rundir, runtime):
         log.close()
         write_verdict(rundir, build_verdict(repo, rundir, meta, runtime, 127, dict(spawn_error=str(error)[:200])))
         release_active(rundir.parent, meta)
+        release_slot(slot, meta['id'])
         return 127
     started = time.time()
     last_beat = 0
@@ -359,6 +553,7 @@ def supervise(rundir, runtime):
                            project=meta.get('project'), strict=meta.get('strict'), skip_budget=meta.get('skip_budget'))
         write_verdict(rundir, verdict)
         release_active(rundir.parent, meta)
+        release_slot(slot, meta['id'])
     return 0
 
 
@@ -386,13 +581,16 @@ def row(repo, rundir, runtime):
     command = 'python -X utf8 %s --repo %s gate wait %s' % (Path(BIN / 'orkest.py').as_posix(),
                                                               Path(repo).as_posix(), rundir.name)
     entry = dict(id=rundir.name, name=meta.get('name'), state='final' if verdict else 'running',
-                 started=meta.get('started'), deadline_s=meta.get('deadline_s'), phase=meta.get('phase'),
+                 started=meta.get('started'), session=meta.get('session'), deadline_s=meta.get('deadline_s'),
+                 phase=meta.get('phase'),
                  tier=meta.get('tier'), log=str(rundir / 'output.log'), acknowledged=(rundir / 'ack').exists())
     if verdict:
         entry.update(outcome=verdict['outcome'], qualifying=verdict['qualifying'], counts=verdict['counts'],
                      reasons=verdict['reasons'], duration_s=verdict['duration_s'], verdict=str(rundir / 'verdict.json'))
     else:
         entry.update(next_command=command + ' # ')
+        if meta.get('queue_state') == 'queued':
+            entry.update(state='queued', queued_since=meta.get('queued_since'), holders=holders())
     return entry
 
 
@@ -420,10 +618,24 @@ def start_supervisor(rundir, repo, meta):
     kwargs = dict(cwd=str(repo), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
     if os.name == 'nt':
         try:
-            return subprocess.Popen(command, creationflags=0x00000008 | 0x00000200 | 0x01000000, **kwargs), True
+            return subprocess.Popen(command, creationflags=0x08000000 | 0x00000200 | 0x01000000, **kwargs), True
         except OSError:
-            return subprocess.Popen(command, creationflags=0x00000008 | 0x00000200, **kwargs), False
+            return subprocess.Popen(command, creationflags=0x08000000 | 0x00000200, **kwargs), False
     return subprocess.Popen(command, start_new_session=True, **kwargs), True
+
+
+def gate_phases(repo, phase, runtime):
+    """The phases one run covers: none without --phase, every planned phase of the active run for `all`, or a
+    comma-separated list."""
+    if not phase:
+        return []
+    if str(phase) == 'all':
+        try:
+            planned = (runtime.active_state(repo).get('phases') or {})
+        except (ValueError, OSError, AttributeError):
+            planned = {}
+        return sorted(planned, key=lambda p: (len(p), p))
+    return [part.strip() for part in str(phase).split(',') if part.strip()]
 
 
 def run(repo, options, runtime):
@@ -433,11 +645,16 @@ def run(repo, options, runtime):
     name = options.get('name') or re.sub(r'[^a-z0-9-]+', '-', Path(argv[0]).stem.lower()).strip('-')[:40] or 'gate'
     if not NAME.fullmatch(name):
         raise ValueError('Gate name must be lowercase letters, digits and dashes')
-    if options.get('phase') and not options.get('dry'):
-        requires = phase_requires(repo, options['phase'], runtime)
-        if requires:
-            import orkest_prep
-            orkest_prep.refuse_unless_ready(repo, requires)
+    phases = gate_phases(repo, options.get('phase'), runtime)
+    if options.get('phase') and not phases:
+        raise ValueError('--phase all needs an active run with planned phases')
+    if not options.get('dry'):
+        for phase in phases:
+            requires = phase_requires(repo, phase, runtime)
+            if requires:
+                import orkest_prep
+                orkest_prep.refuse_unless_ready(repo, requires)
+    single = phases[0] if len(phases) == 1 else None
     root = gates_root(repo, runtime)
     root.mkdir(parents=True, exist_ok=True)
     active = root / (name + '.active')
@@ -476,12 +693,15 @@ def run(repo, options, runtime):
     rundir.mkdir(parents=True)
     meta = dict(
         schema=1, id=gate_id, name=name, argv=argv, cwd=str(repo), head_at_start=head_of(repo),
-        source_fingerprint=diff_hash(repo), phase_fingerprint=phase_fingerprint(repo, options.get('phase'), runtime), session=options.get('session'), phase=options.get('phase'),
+        source_fingerprint=diff_hash(repo), phase_fingerprint=phase_fingerprint(repo, single, runtime), session=runtime.session_id(options), phase=single,
+        phases=phases if len(phases) > 1 else None,
+        phase_fingerprints={p: phase_fingerprint(repo, p, runtime) for p in phases} if len(phases) > 1 else None,
         box=options.get('box'), project=options.get('project'), tier=options.get('tier'),
         strict=bool(options.get('strict')), skip_budget=int(options.get('skip_budget') or 0),
         deadline_s=int(options.get('deadline_s') or DEFAULT_DEADLINE_S), idle_s=int(options.get('idle_s') or 0),
-        budget_s=options.get('budget_s'), started=now(), supersedes=supersedes,
-        host=os.environ.get('COMPUTERNAME') or os.environ.get('HOSTNAME') or '', supervisor_pid=None, child_pid=None)
+        budget_s=options.get('budget_s'), started=now(), supersedes=supersedes, no_queue=bool(options.get('no_queue')),
+        host=os.environ.get('COMPUTERNAME') or os.environ.get('HOSTNAME') or '', supervisor_pid=None, child_pid=None,
+        spawn_latency_s=None if options.get('dry') else spawn_latency())
     if options.get('dry'):
         release_active(root, meta)
         rundir.rmdir()
@@ -508,12 +728,13 @@ def phase_requires(repo, phase, runtime):
         return {}
 
 
-def phase_fingerprint(repo, phase, runtime):
-    """Content hashes of the active run's owned phase files, so a verdict can prove it ran on that source."""
+def phase_fingerprint(repo, phase, runtime, session=None):
+    """Content hashes of the run's owned phase files (`session`'s run, default this process's), so a verdict can
+    prove it ran on that source."""
     if not phase:
         return None
     try:
-        record = (runtime.active_state(repo).get('phases') or {}).get(str(phase))
+        record = (runtime.active_state(repo, session).get('phases') or {}).get(str(phase))
         return runtime.source_fingerprint(repo, record['paths']) if record else None
     except (ValueError, OSError, KeyError):
         return None
@@ -539,7 +760,8 @@ def wait(repo, ident, max_s, runtime):
 
 def gate_view(rundir, verdict):
     keys = ('id', 'name', 'outcome', 'qualifying', 'exit_code', 'counts', 'reasons', 'duration_s', 'budget_s',
-            'over_budget', 'tier', 'head_at_start', 'head_at_end', 'strict', 'skip_budget', 'log_tail', 'detached')
+            'over_budget', 'tier', 'head_at_start', 'head_at_end', 'strict', 'skip_budget', 'log_tail', 'detached',
+            'spawn_latency_s')
     view = {k: verdict.get(k) for k in keys}
     view['verdict'] = str(rundir / 'verdict.json')
     view['log'] = str(rundir / 'output.log')
@@ -564,6 +786,8 @@ def cancel(repo, ident, runtime, wait_s=10):
     kill_tree(meta.get('supervisor_pid'), meta.get('supervisor_start'))
     write_verdict(rundir, build_verdict(repo, rundir, meta, runtime, -1, dict(killed=True)))
     release_active(root, meta)
+    for slot in slot_paths():
+        release_slot(slot, meta.get('id'))
     verdict = None
     for _ in range(40):  # a slower writer may still be finishing its own verdict
         verdict = load(rundir / 'verdict.json')
@@ -597,7 +821,7 @@ def handoff_markdown(repo, runtime):
     """Markdown for the compaction handoff: the run lock, live gates and verdicts nobody has reported yet."""
     lines = []
     try:
-        fields = runtime.lock_fields(repo)
+        fields = runtime.lock_fields(repo, runtime.session_id({})) or runtime.lock_fields(repo)
     except (ValueError, OSError):
         fields = {}
     if fields:
@@ -625,7 +849,8 @@ def command(repo, options, runtime):
     sub = query[0] if query else ''
     rest = query[1:]
     if sub == 'run':
-        return run(repo, dict(options, gate_command=options.get('gate_command') or rest), runtime)
+        with runtime.LockRefresher(repo, runtime.session_id(options)):  # run waits in the foreground too
+            return run(repo, dict(options, gate_command=options.get('gate_command') or rest), runtime)
     if sub in ('status', 'list'):
         live = bool(options.get('live'))
         if sub == 'status' and rest:
@@ -634,7 +859,9 @@ def command(repo, options, runtime):
     if sub == 'wait':
         if not rest:
             raise ValueError('gate wait needs an id or name')
-        return wait(repo, rest[0], options.get('max_s') if options.get('max_s') is not None else DEFAULT_WAIT_S, runtime)
+        with runtime.LockRefresher(repo, runtime.session_id(options)):  # a blocked owner is still a live owner
+            return wait(repo, rest[0], options.get('max_s') if options.get('max_s') is not None else DEFAULT_WAIT_S,
+                        runtime)
     if sub == 'cancel':
         if not rest:
             raise ValueError('gate cancel needs an id or name')
