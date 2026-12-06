@@ -57,11 +57,58 @@ def finished_line(root):
     return '%d finished worktree(s) waiting: python bin/orkest.py doctor git --fix' % count
 
 
+LIFECYCLE = ('status', 'plan', 'apply')
+
+
+def lifecycle(argv):
+    """The install/update machine contract: `status`, `plan` and `apply --plan-hash`, one JSON object on stdout.
+
+    status and plan only read. apply recomputes the plan and writes only when its hash equals the one the
+    person confirmed. Exit 0 when the command did what was asked, 2 when it was refused or blocked.
+    """
+    parser = argparse.ArgumentParser(prog='orkest-startup.py', description=lifecycle.__doc__)
+    parser.add_argument('command', choices=LIFECYCLE)
+    parser.add_argument('--repo', default=os.getcwd())
+    parser.add_argument('--template')
+    parser.add_argument('--json', action='store_true', help='accepted for clarity; output is always JSON')
+    parser.add_argument('--overwrite', action='store_true', help='plan/apply: replace locally edited harness files')
+    parser.add_argument('--plan-hash', help='apply: the plan_hash from the plan the person confirmed')
+    parser.add_argument('--session')
+    args = parser.parse_args(argv)
+    template = args.template or Path(__file__).resolve().parent.parent
+    try:
+        root = subprocess.check_output(['git', '-C', args.repo, 'rev-parse', '--show-toplevel'],
+                                       text=True, encoding='utf-8', stderr=subprocess.PIPE).strip()
+        load_runtime(root)
+        if args.command == 'status':
+            result = orkest_upgrade.lifecycle_status(root, template, orkest)
+        elif args.command == 'plan':
+            result = orkest_upgrade.lifecycle_plan(root, template, orkest, overwrite=args.overwrite)
+        else:
+            if not args.plan_hash:
+                raise ValueError('apply needs --plan-hash from the plan the person confirmed')
+            session = args.session or orkest.session_id({}) or 'update-' + str(uuid.uuid4())
+            result = orkest_upgrade.lifecycle_apply(root, template, args.plan_hash, orkest,
+                                                    dict(session=session), overwrite=args.overwrite)
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        detail = getattr(error, 'stderr', None)
+        result = dict(action=args.command, status='blocked', changed=False,
+                      reason=(detail or str(error)).strip() if isinstance(detail, str) else str(error))
+    print(json.dumps(result))
+    refused = result.get('status') in ('blocked', 'plan-changed', 'conflict', 'consumer-readiness-required',
+                                       'writer-active', 'git-operation')
+    return 2 if refused else 0
+
+
 def main(argv=None):
     # Native hook payloads are UTF-8 even when Windows' redirected Python default is CP1252.
     for stream in (sys.stdin, sys.stdout, sys.stderr):
         if hasattr(stream, 'reconfigure'):
             stream.reconfigure(encoding='utf-8')
+    if argv is None:
+        argv = sys.argv[1:]
+    if argv and argv[0] in LIFECYCLE:
+        return lifecycle(argv)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--repo')
     parser.add_argument('--template')

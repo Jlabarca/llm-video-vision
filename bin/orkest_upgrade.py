@@ -395,7 +395,7 @@ def reconcile(repo, template, options=None, runtime=None):
                for s in config.get('shifts', [])):
             return report('armed-target', reason='Startup upgrade defers while scheduler targets are armed')
     # No installed skill is removed until both runtime call sites and native readers are compatible.
-    consumers = runtime.consumer_readiness(repo)
+    consumers = consumer_gate(repo, runtime, options, facts)
     if not consumers['ready']:
         return report('consumer-readiness-required', reason=consumers['reason'], roots=facts['roots'])
     runtime.acquire(repo, None, options)
@@ -403,6 +403,201 @@ def reconcile(repo, template, options=None, runtime=None):
         return apply_stages(repo, template, options, runtime, facts, session)
     finally:
         runtime.release(repo, dict(options, session=session))
+
+
+MARKER = '.orkest/version.json'
+LEGACY_MARKER = '.ghostdev/version.json'
+MARKER_KEYS = {'schema', 'adopted', 'methodology', 'updated'}
+
+
+def standard_marker(data):
+    """True for a version marker holding only the fields Update itself writes (safe for Update to rewrite)."""
+    try:
+        value = json.loads(data.decode('utf-8-sig'))
+    except (ValueError, AttributeError, UnicodeDecodeError):
+        return False
+    return isinstance(value, dict) and set(value) <= MARKER_KEYS
+
+
+def accepted_digests(name, current, owned, manifest):
+    """Bytes Update may replace: what it installed, a shipped legacy revision, or a standard version marker."""
+    accepted = [owned.get(name)] + list(manifest.get('legacy_files', {}).get(name, []))
+    if name == MARKER and current is not None and standard_marker(current):
+        accepted.append(digest(current))
+    return accepted
+
+
+def installed_marker(repo, runtime):
+    """(path, methodology) of the repository's own version marker, or (None, None)."""
+    for name in (MARKER, LEGACY_MARKER):
+        value = read(repo, name, runtime)
+        if value:
+            return name, value.get('methodology') if isinstance(value, dict) else None
+    return None, None
+
+
+def fresh_install(repo, runtime, options, facts):
+    """An install into a repository that has no harness yet: nothing to migrate and nothing to retire."""
+    if not options.get('initialize') or installed_marker(repo, runtime)[0]:
+        return False
+    if runtime.layout(repo)['needs_migration']:
+        return False
+    return not any(files(repo, root + '/' + name, runtime) for root in facts['retire_roots']
+                   for name in facts['manifest'].get('legacy_skills', {}))
+
+
+def consumer_gate(repo, runtime, options, facts):
+    """Consumer readiness protects existing readers of existing trackers; a fresh install has neither."""
+    if fresh_install(repo, runtime, options, facts):
+        return dict(ready=True, reason='Fresh install: no existing trackers or skills for a consumer to read')
+    return runtime.consumer_readiness(repo)
+
+
+def nested_markers(repo, runtime):
+    """Version markers below the repository root (an old per-folder install the root does not have)."""
+    found = []
+    listed = runtime.git(repo, 'ls-files', '-z').split('\0')
+    for name in sorted(n for n in listed if '/' + MARKER in n or '/' + LEGACY_MARKER in n):
+        if not (name.endswith('/' + MARKER) or name.endswith('/' + LEGACY_MARKER)):
+            continue
+        value = read(repo, name, runtime) or {}
+        found.append(dict(path=name, version=value.get('methodology') if isinstance(value, dict) else None))
+    return found
+
+
+def compare(installed, latest):
+    if not installed:
+        return 'none'
+    try:
+        a, b = version(installed), version(latest)
+    except ValueError:
+        return 'unknown'
+    return 'current' if a == b else ('behind' if a < b else 'ahead')
+
+
+def lifecycle_facts(repo, template, runtime):
+    """inspect() for the mode this repository needs: install when it has no marker, else update."""
+    marker, installed = installed_marker(repo, runtime)
+    mode = 'update' if marker else 'install'
+    options = dict(update=True, initialize=mode == 'install', execute=False, lane='interactive')
+    return marker, installed, mode, options, inspect(repo, template, options, runtime)
+
+
+def drift_of(repo, facts, owned, runtime):
+    """Installed harness files whose bytes match no shipped revision: local edits an update would overwrite."""
+    drift = []
+    for name, data in sorted(facts['desired'].items()):
+        path = runtime.migration.checked_path(repo, name)
+        if not path.is_file():
+            continue
+        current = path.read_bytes()
+        if current != data and digest(current) not in accepted_digests(name, current, owned, facts['manifest']):
+            drift.append(name)
+    return drift
+
+
+def lifecycle_status(repo, template, runtime):
+    """Machine contract: installed and latest release, state and drift. Reads only."""
+    repo, template = runtime.migration.repository(repo), Path(template).resolve()
+    manifest = read(template, 'orkest-upgrade.json', runtime, {})
+    marker, installed, mode, options, facts = lifecycle_facts(repo, template, runtime)
+    latest = manifest.get('release')
+    result = dict(schema=1, action='status', repo=str(repo), installed=installed, marker=marker, latest=latest,
+                  state=compare(installed, latest), drift=[], nested=nested_markers(repo, runtime),
+                  updatable=facts['status'] == 'qualified', reason=facts.get('reason'))
+    if facts['status'] == 'qualified' and marker:
+        owned = runtime.read_json(metadata_path(repo, 'upgrade/owned.json', runtime), {})
+        result['drift'] = drift_of(repo, facts, owned, runtime)
+        if result['state'] == 'current' and result['drift']:
+            result['state'] = 'drifted'
+    return result
+
+
+def plan_hash(plan):
+    """Binds exactly what the person saw: release, mode and each file's change with its before and after bytes."""
+    body = dict(release=plan['to'], mode=plan['mode'], overwrite=plan['overwrite'],
+                files=[[f['path'], f['change'], f['before'], f['after']] for f in plan['files']])
+    return hashlib.sha256(json.dumps(body, sort_keys=True).encode('utf-8')).hexdigest()
+
+
+def lifecycle_plan(repo, template, runtime, overwrite=False):
+    """Machine contract: the file-level install or update plan, with blockers and a hash. Writes nothing."""
+    repo, template = runtime.migration.repository(repo), Path(template).resolve()
+    marker, installed, mode, options, facts = lifecycle_facts(repo, template, runtime)
+    plan = dict(schema=1, action='plan', repo=str(repo), mode=mode, overwrite=bool(overwrite), **{'from': installed},
+                to=facts.get('manifest', {}).get('release') or read(template, 'orkest-upgrade.json', runtime, {}).get('release'),
+                files=[], counts=dict(add=0, change=0, remove=0, keep=0, overwrite=0), blockers=[])
+    if facts['status'] != 'qualified':
+        plan['blockers'].append(dict(code=facts['status'], reason=facts.get('reason')))
+        plan['applicable'] = False
+        plan['plan_hash'] = plan_hash(plan)
+        return plan
+    owned = runtime.read_json(metadata_path(repo, 'upgrade/owned.json', runtime), {})
+    dirty = set(filter(None, runtime.git(repo, 'diff', '--name-only', 'HEAD', '-z').split('\0')))
+
+    def add(path, change, before, after, reason=None):
+        row = dict(path=path, change=change, before=before, after=after)
+        if reason:
+            row['reason'] = reason
+        plan['files'].append(row)
+        plan['counts'][change] += 1
+
+    for name, data in sorted(facts['desired'].items()):
+        path = runtime.migration.checked_path(repo, name)
+        current = path.read_bytes() if path.is_file() else None
+        if current == data:
+            continue
+        if current is None:
+            add(name, 'add', None, digest(data))
+        elif name in dirty:
+            add(name, 'keep', digest(current), digest(data), 'uncommitted local change')
+        elif digest(current) in accepted_digests(name, current, owned, facts['manifest']):
+            add(name, 'change', digest(current), digest(data))
+        elif overwrite:
+            add(name, 'overwrite', digest(current), digest(data), 'local edit replaced; a copy stays in the upgrade backups')
+        else:
+            add(name, 'keep', digest(current), digest(data), 'local edit preserved')
+    for root in facts['retire_roots']:
+        for name in sorted(facts['manifest'].get('legacy_skills', {})):
+            for path, data in sorted(files(repo, root + '/' + name, runtime).items()):
+                add(path, 'remove', digest(data), None, 'retired skill')
+    for name, data in sorted(hook_plans(repo, template, facts['manifest'], runtime).items()):
+        current = (repo / name).read_bytes() if (repo / name).is_file() else None
+        add(name, 'change' if current is not None else 'add', digest(current), digest(data), 'hook wiring')
+    if plan['counts']['keep']:
+        plan['blockers'].append(dict(code='local-edits', reason='%d harness file(s) have local edits; review them, '
+                                     'or plan with overwrite' % plan['counts']['keep']))
+    consumers = consumer_gate(repo, runtime, options, facts)
+    if not consumers['ready']:
+        plan['blockers'].append(dict(code='consumer-readiness-required', reason=consumers['reason']))
+    operation = git_operation(repo, runtime)
+    if operation:
+        plan['blockers'].append(dict(code='git-operation', reason='A %s is in progress in this checkout' % operation))
+    if runtime.lock_fields(repo):
+        plan['blockers'].append(dict(code='writer-active', reason='A run holds this checkout; apply after it finishes'))
+    if not plan['files'] and mode == 'update' and compare(installed, plan['to']) == 'current':
+        plan['mode'] = 'none'
+    plan['applicable'] = not plan['blockers'] and plan['mode'] != 'none'
+    plan['plan_hash'] = plan_hash(plan)
+    return plan
+
+
+def lifecycle_apply(repo, template, expected_hash, runtime, options=None, overwrite=False):
+    """Machine contract: apply only the plan whose hash the person confirmed."""
+    options = dict(options or {})
+    plan = lifecycle_plan(repo, template, runtime, overwrite=overwrite)
+    if plan['plan_hash'] != expected_hash:
+        return dict(action='apply', status='plan-changed', changed=False, plan_hash=plan['plan_hash'],
+                    reason='The plan changed since it was previewed; preview again')
+    if not plan['applicable']:
+        reason = '; '.join(b['reason'] or b['code'] for b in plan['blockers']) or 'Nothing to apply'
+        return dict(action='apply', status='blocked' if plan['blockers'] else 'nothing-to-do', changed=False,
+                    plan_hash=plan['plan_hash'], blockers=plan['blockers'], reason=reason)
+    options.update(execute=True, dry=False, update=True, initialize=plan['mode'] == 'install', lane='interactive',
+                   overwrite=[f['path'] for f in plan['files'] if f['change'] == 'overwrite'])
+    result = reconcile(repo, template, options, runtime)
+    result.update(action='apply', plan_hash=plan['plan_hash'], mode=plan['mode'])
+    return result
 
 
 def settled(repo, journal, runtime):
@@ -514,8 +709,14 @@ def apply_stages(repo, template, options, runtime, facts, session):
                 raise ValueError('Recorded upgrade image changed')
         mutate(op['stage'], op['path'], data, [op['before']])
     journal['conflicts'] = []
+    overwrite = set(options.get('overwrite') or ())
     for name, data in sorted(facts['desired'].items()):
-        accepted = [owned.get(name)] + facts['manifest'].get('legacy_files', {}).get(name, [])
+        path = runtime.migration.checked_path(repo, name)
+        current = path.read_bytes() if path.is_file() else None
+        accepted = accepted_digests(name, current, owned, facts['manifest'])
+        if name in overwrite and name not in dirty:
+            # The person saw this file listed as an overwrite in the plan they confirmed; the image store keeps it.
+            accepted.append(digest(current))
         mutate('install', name, data, accepted)
     missing = [name for name, data in facts['desired'].items()
                if not (repo / name).is_file() or (repo / name).read_bytes() != data]

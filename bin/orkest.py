@@ -2679,6 +2679,10 @@ def project_create_command(args):
 
 
 def main(argv=None):
+    # Tracker text is UTF-8 (arrows, accents); a redirected Windows stdout defaults to CP1252 and cannot print it.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', choices=['inspect', 'start', 'release', 'bootstrap', 'plan', 'verify', 'checkpoint', 'next',
                                           'qa-pass', 'logbook', 'commit-phase', 'audit', 'promote', 'doctor', 'budget', 'simple', 'recover-lock',
