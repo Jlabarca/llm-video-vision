@@ -384,7 +384,23 @@ def reconcile(repo, template, options=None, runtime=None):
     session = runtime.session_id(options)
     if not session:
         return report('session-required', reason='Startup needs the actual native session identity')
-    runtime.migration.check_writer_locks(repo, session, recover=True)
+    if already_current(repo, template, runtime, facts):
+        # Nothing to write, so no lock to wait for: another session's tracker run never blocks this (v0.1-470).
+        journal = runtime.read_json(metadata_path(repo, 'upgrade/journal.json', runtime), {})
+        return report('complete', roots=facts['roots'], commits=journal.get('commits', []), preserved=facts['preserved'])
+    try:
+        runtime.migration.check_writer_locks(repo, session, recover=True)
+    except ValueError as error:
+        live = [info for _, info in runtime.migration.writer_locks(repo, session) if not info['stale']]
+        if not live:
+            raise
+        # Update is repository-wide work, so every live tracker lock holds it back. Say it was this step that
+        # refused, and record the refusal like every other one (v0.1-470).
+        holder = live[0]['fields'].get('session')
+        runtime.lock_refused(repo, session, '<update>', 'update-gate', holder)
+        return report('lock-held', holder=holder, reason='The Update step refused, not the tracker run: Update '
+                      'writes only while no other session holds a run lock, and runs again at the next start. '
+                      + str(error))
     if runtime.lock_fields(repo):
         return report('writer-active', reason='Finish the active target before startup upgrade')
     for name in ('scheduler.json', '.orkest/scheduler.json'):
@@ -611,6 +627,26 @@ def settled(repo, journal, runtime):
                               capture_output=True).returncode == 0 for commit in journal['commits'])
 
 
+def nothing_to_install(repo, template, runtime, facts):
+    """True when every file to install already has the release bytes and no wiring, layout or retirement is left."""
+    return (all((repo / name).is_file() and (repo / name).read_bytes() == data for name, data in facts['desired'].items())
+            and not hook_plans(repo, template, facts['manifest'], runtime) and not runtime.layout(repo)['needs_migration']
+            and not any(files(repo, root + '/' + name, runtime) for root in facts['retire_roots']
+                        for name in facts['manifest'].get('legacy_skills', {})))
+
+
+def already_current(repo, template, runtime, facts):
+    """True when the shipped release is installed, its Update finished, and nothing is left to write."""
+    try:
+        if version(installed_marker(repo, runtime)[1]) != version(facts['manifest']['release']):
+            return False
+    except ValueError:
+        return False
+    journal = runtime.read_json(metadata_path(repo, 'upgrade/journal.json', runtime), {})
+    return ('complete' in journal.get('completed', []) and journal.get('identity') == facts['identity']
+            and nothing_to_install(repo, template, runtime, facts))
+
+
 def apply_stages(repo, template, options, runtime, facts, session):
     journal_path = metadata_path(repo, 'upgrade/journal.json', runtime)
     journal = runtime.read_json(journal_path)
@@ -618,10 +654,7 @@ def apply_stages(repo, template, options, runtime, facts, session):
         if journal.get('identity') != facts['identity']:
             if version(journal.get('release')) >= version(facts['manifest']['release']):
                 raise ValueError('Completed release bytes changed without a newer release identity')
-        elif (all((repo / name).is_file() and (repo / name).read_bytes() == data for name, data in facts['desired'].items())
-              and not hook_plans(repo, template, facts['manifest'], runtime) and not runtime.layout(repo)['needs_migration']
-              and not any(files(repo, root + '/' + name, runtime) for root in facts['retire_roots']
-                          for name in facts['manifest'].get('legacy_skills', {}))):
+        elif nothing_to_install(repo, template, runtime, facts):
             return report('complete', roots=facts['roots'], commits=journal['commits'], preserved=facts['preserved'])
         archived = metadata_path(repo, 'upgrade/history/' + journal['identity'] + '.json', runtime)
         if archived.exists() and runtime.read_json(archived) != journal:

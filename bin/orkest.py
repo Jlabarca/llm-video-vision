@@ -835,6 +835,10 @@ def start(repo, query='', options=None):
                 and owned.get('session') == session_id(options)):
             # Resume existing owned work, but never migrate around the shared writer gate.
             upgrade_deferred = True
+        elif upgrade_result['status'] == 'lock-held':
+            # Another session's run holds back only the repository-wide Update, not this run: defer the Update
+            # to a later start and go on. This run's own lock is taken at acquire, per tracker (v0.1-470).
+            upgrade_deferred = True
         elif upgrade_result['status'] not in ('complete', 'layout-deferred', 'preview'):
             return dict(result, action='stopped', reason=upgrade_result.get('reason', upgrade_result['status']), upgrade=upgrade_result)
         resolved_query = (target['id'] or tracker_stem(target['path'])) if target else query
@@ -842,6 +846,8 @@ def start(repo, query='', options=None):
         if result['resolution']['action'] == 'ask':
             return dict(result, action='ask', reason=result['resolution']['reason'])
         target = result['resolution']['target']
+        if upgrade_result['status'] == 'lock-held':
+            result['upgrade'] = upgrade_result  # why the Update waits; the run itself goes on
     pending = upgrade_deferred and result['layout']['needs_migration']
     if result['layout']['needs_migration']:
         if lane(options) == 'unattended' or not result['compatibility_verified']:

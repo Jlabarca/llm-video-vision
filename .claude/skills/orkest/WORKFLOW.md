@@ -395,6 +395,9 @@ held by a running session is waited for, never cleared, and one idle past the st
 The heartbeat moves with the owner's helper calls, so a long idle time can still be a live session working between calls.
 Update also writes nothing while a merge, rebase, cherry-pick, revert or bisect is
 unfinished in the checkout (status `git-operation`); finish or abort it, then rerun.
+An Update with nothing to write (this release installed and its files current) checks no lock. One with work to
+do waits while another session holds a run lock (status `lock-held`, a `lock-refused` event with reason
+`update-gate`); `start` then defers the Update to a later start and goes on with its own tracker.
 
 The current session service GET and digest generator both write state; do not
 invoke them during read-only doctor. An existing project-local JSON export may

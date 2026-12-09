@@ -4,13 +4,13 @@
       "cli_version": "2.1.330",
       "command": "claude --debug-file <private-log> -p <minimal-request>",
       "discovery": true,
-      "evidence_sha256": "90f9adf80bb44c5ded4966638bde7fa401992a5da219f48da7c92f0bf356f3fd",
+      "evidence_sha256": "577129ed54bf5a46f05e3de80e7706748903a3e1dd44235f76d5521bb060a235",
       "evidence_summary": "Native SessionStart success with exact shipped wiring; project skills orkest and ork loaded; the model request then failed after the hook (the isolated home is not signed in).",
       "exact_wiring": true,
       "harness": "claude-code",
       "kind": "native-hook-dispatch",
-      "observed_date": "2026-12-06",
-      "source_commit": "3bcd25fcc95e64bff9a8bb3398097dd8344e1ff1",
+      "observed_date": "2026-12-09",
+      "source_commit": "66deb3bd7fb396ac54e566a689e6c1b9eaaeb11f",
       "source_sha256": {
         ".claude/settings.example.json": "d89800d67c60a1d09c8dd3db540bf3338c690d179282e7e498a50e34f9054fd4",
         ".codex/hooks.example.json": "6a2312dd32a340594cfa6559884f52ecf0714be97c945e6bc9967a8fce694ed5",
@@ -22,9 +22,9 @@
         "bin/orkest-startup.ps1": "e259a3a1f174d17f423d32eb119372713e7bf0e7dae2c2749cbdadf04578574f",
         "bin/orkest-startup.py": "c40cdae3135c5d7cb679264a1c7476d2ffc5fd997409ee804f81280ed6026722",
         "bin/orkest-startup.sh": "e9277bdd8e8f4a7a7ae8d8b412fff30704851baa1fbb53a0818385adfc2cf60d",
-        "bin/orkest.py": "f02d99fbd964876eb4308c7b59bcde284cd4950079632ef6b4835f9b63168725",
+        "bin/orkest.py": "8cfabc5986138ffd948f45d57ce18502e2c7683914a5d6d20fdf033b74df6067",
         "bin/orkest_core.py": "4e70fbc60f53871bbe3edc5733eddb229da6213fd46b216066408c71655a6c4b",
-        "bin/orkest_upgrade.py": "6d24234aa5bd6b3409f6d0466d90a511211ad580a2343692d4e954355cf89e47",
+        "bin/orkest_upgrade.py": "80305aa2214d7cd427b60057c63e70ddfcebea18f399771ea0666d5a63a9f85c",
         "harness-registry.json": "c3630a1fdc4b24aba6023373ba8fa8709856c0d864d6b41e2c98edd2b91f2fe7",
         "skills/orkest/SKILL.md": "cbf5f874f439e4a4c017a727aaf77bf8e8851d86957f275b97278f9640db3b08"
       },
@@ -32,16 +32,16 @@
       "startup_status": "development"
     },
     "codex": {
-      "cli_version": "0.173.0-alpha.4.1",
+      "cli_version": "0.174.0-alpha.17",
       "command": "codex exec --json -C <fixture> <minimal-request>",
       "discovery": true,
-      "evidence_sha256": "faa969c5a99d519284ce1157081db9356efc997ab0614a67b9be3743eacd530f",
+      "evidence_sha256": "15f521cd1bf7cbf20195bd23371f6eb1fc1bcfe4736f65136ba7744003ad9a52",
       "evidence_summary": "Headless exec with the persisted project and per-handler hook trust (no trust bypass flag); hooks.additional_context saved; project orkest and ork discovered; model turn then failed on the isolated home token refresh, after the hook.",
       "exact_wiring": true,
       "harness": "codex",
       "kind": "native-hook-dispatch",
-      "observed_date": "2026-12-06",
-      "source_commit": "3bcd25fcc95e64bff9a8bb3398097dd8344e1ff1",
+      "observed_date": "2026-12-09",
+      "source_commit": "66deb3bd7fb396ac54e566a689e6c1b9eaaeb11f",
       "source_sha256": {
         ".claude/settings.example.json": "d89800d67c60a1d09c8dd3db540bf3338c690d179282e7e498a50e34f9054fd4",
         ".codex/hooks.example.json": "6a2312dd32a340594cfa6559884f52ecf0714be97c945e6bc9967a8fce694ed5",
@@ -53,9 +53,9 @@
         "bin/orkest-startup.ps1": "e259a3a1f174d17f423d32eb119372713e7bf0e7dae2c2749cbdadf04578574f",
         "bin/orkest-startup.py": "c40cdae3135c5d7cb679264a1c7476d2ffc5fd997409ee804f81280ed6026722",
         "bin/orkest-startup.sh": "e9277bdd8e8f4a7a7ae8d8b412fff30704851baa1fbb53a0818385adfc2cf60d",
-        "bin/orkest.py": "f02d99fbd964876eb4308c7b59bcde284cd4950079632ef6b4835f9b63168725",
+        "bin/orkest.py": "8cfabc5986138ffd948f45d57ce18502e2c7683914a5d6d20fdf033b74df6067",
         "bin/orkest_core.py": "4e70fbc60f53871bbe3edc5733eddb229da6213fd46b216066408c71655a6c4b",
-        "bin/orkest_upgrade.py": "6d24234aa5bd6b3409f6d0466d90a511211ad580a2343692d4e954355cf89e47",
+        "bin/orkest_upgrade.py": "80305aa2214d7cd427b60057c63e70ddfcebea18f399771ea0666d5a63a9f85c",
         "harness-registry.json": "c3630a1fdc4b24aba6023373ba8fa8709856c0d864d6b41e2c98edd2b91f2fe7",
         "skills/orkest/SKILL.md": "cbf5f874f439e4a4c017a727aaf77bf8e8851d86957f275b97278f9640db3b08"
       },
@@ -66,13 +66,13 @@
       "cli_version": "1.0.67",
       "command": "grok --no-alt-screen --debug-file <private-log> (interactive session start)",
       "discovery": true,
-      "evidence_sha256": "bc6f73a0296b070fd5afd8ea9116d4784bc51522e7d17b8f7853bb3b8e3db04a",
+      "evidence_sha256": "53f08995fe45b7880ab6f0186156cf7786d68b6b7650f560dbb071b3e3a86398",
       "evidence_summary": "Interactive session start with Claude hook compatibility disabled for this process; exactly the project/orkest session_start hook dispatched and completed; .grok orkest and ork discovered (grok inspect). The headless -p run also dispatched the session_start hook; the receipt is the interactive start.",
       "exact_wiring": true,
       "harness": "grok",
       "kind": "native-hook-dispatch",
-      "observed_date": "2026-12-06",
-      "source_commit": "3bcd25fcc95e64bff9a8bb3398097dd8344e1ff1",
+      "observed_date": "2026-12-09",
+      "source_commit": "66deb3bd7fb396ac54e566a689e6c1b9eaaeb11f",
       "source_sha256": {
         ".claude/settings.example.json": "d89800d67c60a1d09c8dd3db540bf3338c690d179282e7e498a50e34f9054fd4",
         ".codex/hooks.example.json": "6a2312dd32a340594cfa6559884f52ecf0714be97c945e6bc9967a8fce694ed5",
@@ -84,9 +84,9 @@
         "bin/orkest-startup.ps1": "e259a3a1f174d17f423d32eb119372713e7bf0e7dae2c2749cbdadf04578574f",
         "bin/orkest-startup.py": "c40cdae3135c5d7cb679264a1c7476d2ffc5fd997409ee804f81280ed6026722",
         "bin/orkest-startup.sh": "e9277bdd8e8f4a7a7ae8d8b412fff30704851baa1fbb53a0818385adfc2cf60d",
-        "bin/orkest.py": "f02d99fbd964876eb4308c7b59bcde284cd4950079632ef6b4835f9b63168725",
+        "bin/orkest.py": "8cfabc5986138ffd948f45d57ce18502e2c7683914a5d6d20fdf033b74df6067",
         "bin/orkest_core.py": "4e70fbc60f53871bbe3edc5733eddb229da6213fd46b216066408c71655a6c4b",
-        "bin/orkest_upgrade.py": "6d24234aa5bd6b3409f6d0466d90a511211ad580a2343692d4e954355cf89e47",
+        "bin/orkest_upgrade.py": "80305aa2214d7cd427b60057c63e70ddfcebea18f399771ea0666d5a63a9f85c",
         "harness-registry.json": "c3630a1fdc4b24aba6023373ba8fa8709856c0d864d6b41e2c98edd2b91f2fe7",
         "skills/orkest/SKILL.md": "cbf5f874f439e4a4c017a727aaf77bf8e8851d86957f275b97278f9640db3b08"
       },
@@ -94,6 +94,6 @@
       "startup_status": "development"
     }
   },
-  "release": "v0.1-469",
+  "release": "v0.1-470",
   "schema": 1
 }
