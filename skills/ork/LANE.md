@@ -41,7 +41,8 @@ start: stop and report.
    names, returning a wrong value (it must not throw): an assertion on the result then fails (in pytest, a lone
    `pytest.raises` does not count). A refused red is a step to repeat, not a reason to stop; refused again with the stub
    in place, change the assertion or the runner, and report it only if that fails too.
-2. Implement, then the same `verify` without `--expect red`.
+2. Implement, then the same `verify` without `--expect red`. Name only the tests this box affects: a slow command that names
+   no test is refused here, with the affected tests listed (`--whole` runs it anyway). The whole suite runs once, in section 3.
 3. `H checkpoint --phase N --box <id> --paths <exact files>`: the code and its evidence in one commit.
    Boxes whose code is already committed need no commit each: `verify` every one of them, then run
    `H checkpoint --phase N --proof-only` once. It ticks every proven box, each with its own evidence.
@@ -64,19 +65,25 @@ on.
 
 ## 3. Gate
 
-- At the phase boundary `next` asks for `verify --phase N` (no box), `qa-pass`, `logbook --input-file <json>` and
-  `commit-phase`. A lean tracker does this once, at its last phase.
-- Before the run is done, `next` asks for a gate on a fresh clone of HEAD and prints it complete as `next_command`: run
-  it as printed and wait for its verdict with `H gate wait <id>`. The clone has no installed packages, so the command
-  installs them first; `'&&'`, quoted, joins commands that run in order. If you change it, keep every proof and
-  build in it: the gate also runs the `build` script of each Node package the run changed. Fix a build that
-  fails; if it only misses a sibling package of the workspace, build that one earlier in the chain.
+- At the last phase's boundary run the whole suite **once**, in a fresh clone of HEAD, with everything committed:
+  `H verify --phase N --fresh --command-json '[...]'`, with every test command of the project in it, joined by `"&&"`: the
+  helper cannot know that one is missing. The setup and the `build` script of each changed Node package are added for you. On `gate-running`, repeat the same call: it waits for that
+  run and never starts a second. Then `qa-pass`, `logbook --input-file <json>` and `commit-phase`. A lean tracker does this
+  once, at its last phase; an earlier phase of a full one takes `verify --phase N` without `--fresh`.
+- That run is the phase's proof, the QA evidence and the close-out gate. Do not run the suite again on code that has not
+  changed: a check that passed on the same content is reused, and the answer names the run (`reused_from`). `--rerun`
+  runs it anyway, for a test you do not trust.
+- When `next` still answers `fresh-gate`, run its `next_command` as printed and wait for its verdict with
+  `H gate wait <id>`. If you change it, keep every proof and build in it.
+- `'&&'`, quoted, joins commands that run in order. Fix a build that fails; if it only misses a sibling package of the
+  workspace, build that one earlier in the chain.
   A workspace root's build may go when it fails on a package the run did not change.
 - **Auditor.** `qa-pass` answers `audit_report`, a JSON file with the diff's hash and every "Done when" line. The auditor
-  runs the checks itself, not only reads the diff, and fills in a verdict and evidence per line, the commands it ran and
-  its findings. Fix a finding or write why it stays. A fix changes the diff: commit it
-  with git, record it with `H checkpoint --phase N --box <id>` (a ticked box), run `verify` without `--box`, then
-  `qa-pass`, `logbook`, `commit-phase` and a new fresh gate, and have the new report filled.
+  runs checks of its own, not only reads the diff, and fills in a verdict and evidence per line, the commands it ran and
+  its findings. It reads the log of the full run (`full_run`) instead of repeating it. Fix a finding or write why it stays.
+  Take all the fixes together: run the tests they affect, commit them with git, record them with
+  `H checkpoint --phase N --box <id>` (a ticked box), then `verify --phase N --fresh` once more, `qa-pass`, `logbook` and
+  `commit-phase`, and have the new report filled.
 - **Never wait in the background**, for `verify` as well as for gates. The end of your turn ends this run and kills every
   job it started. A check that may take over 100 seconds goes through `H gate run --phase N --name <slug> -- <command>`;
   then repeat `H gate wait <id>` until it answers `gate-verdict`, and take the result with

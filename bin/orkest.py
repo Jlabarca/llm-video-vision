@@ -2105,6 +2105,26 @@ def program(word):
     return 'python' if re.fullmatch(r'py|python[0-9.]*', name) else name
 
 
+def run_steps(repo, argv, limit):
+    """(output, exit code) of a command; a literal `&&` runs the next one only after a pass, as `gate run` does."""
+    chain, place, output, end = split_chain(argv), Path(repo), '', time.time() + limit
+    if not all(chain):
+        raise ValueError("a '&&' argument needs a command on both sides")
+    while chain:
+        words = chain.pop(0)
+        if words[0] == 'cd' and len(words) == 2 and chain:
+            place = place / words[1]
+            continue
+        if CHAIN in argv:
+            output += 'orkest gate runs: ' + quoted(words) + '\n'
+        result = subprocess.run(direct_argv(words), cwd=str(place), capture_output=True, text=True, encoding='utf-8',
+                                errors='replace', timeout=max(1, end - time.time()), shell=False)
+        output += result.stdout + result.stderr + ('\n' if chain else '')
+        if result.returncode:
+            return output, result.returncode
+    return output, 0
+
+
 def split_chain(argv):
     """The commands of an argument list joined by `&&` arguments, each a list of its own words."""
     parts = [[]]
@@ -2197,10 +2217,13 @@ def boundary_proof(record, repo=None):
     """The command of a phase's latest accepted boundary proof, or None. With `repo`, paths into that checkout become
     relative to it: a fresh clone must test itself, not the folder it was cloned from."""
     proof = list(boundary_receipt(record).get('command') or [])
-    if not repo or not proof:
-        return proof or None
+    return (inside(repo, proof) if repo else proof) if proof else None
+
+
+def inside(repo, words):
+    """`words` with every path into the checkout relative to it."""
     root = r'[\\/]+'.join(re.escape(part) for part in str(Path(repo)).replace('\\', '/').split('/'))
-    inside = re.compile(r'(?<![\w.\\/-])' + root + r'(?:(?P<more>[\\/]+(?=[^\s\'"]))|[\\/]*(?=$|[\s\'"]))',
+    within = re.compile(r'(?<![\w.\\/-])' + root + r'(?:(?P<more>[\\/]+(?=[^\s\'"]))|[\\/]*(?=$|[\s\'"]))',
                         re.I if os.name == 'nt' else 0)
 
     def here(found):
@@ -2208,7 +2231,7 @@ def boundary_proof(record, repo=None):
         if re.match(r'([^\s\'"]*[\\/])?(\.?venv|\.?env|\.tox|\.nox)[\\/]', found.string[found.end():]):
             return found.group()
         return '' if found.group('more') else '.'
-    return [inside.sub(here, str(word)) for word in proof]
+    return [within.sub(here, str(word)) for word in words]
 
 
 def python_step(words):
@@ -2381,10 +2404,13 @@ def built(build, argv):
     return any(runs(step, wanted) for wanted in command_steps(build) for step in (command_steps(argv) if argv else []))
 
 
-def fresh_command(repo, records):
-    """The one `gate run --fresh` call that covers the phases of `records`, setup included, or None without a proof."""
-    proofs = []
+def fresh_argv(repo, records, suite=None):
+    """The command a fresh clone runs to cover the phases of `records`, or None without a proof: the package setup, `suite` and
+    each recorded boundary proof it does not hold, the builds."""
+    proofs = [inside(repo, suite)] if suite else []
     for record in records:
+        if suite and not uncovered_targets(record, proofs[0], repo):
+            continue
         proof = boundary_proof(record, repo)
         if proof and proof not in proofs:
             proofs.append(proof)
@@ -2402,8 +2428,80 @@ def fresh_command(repo, records):
                                                        if part[0] == 'cd' and len(part) == 2]) or '.')
         if moved != '.' and proof is not proofs[-1]:
             chain.append(['cd', '/'.join('..' for _ in moved.split('/'))])
-    argv = [word for at, part in enumerate(chain) for word in ([CHAIN] if at else []) + part]
-    return helper_command(repo) + ' gate run --fresh --phase all --name fresh -- ' + quoted(argv)
+    return [word for at, part in enumerate(chain) for word in ([CHAIN] if at else []) + part]
+
+
+def fresh_command(repo, records):
+    """The one `gate run --fresh` call that covers the phases of `records`, setup included, or None without a proof."""
+    argv = fresh_argv(repo, records)
+    return argv and helper_command(repo) + ' gate run --fresh --phase all --name fresh -- ' + quoted(argv)
+
+
+def fresh_verify(repo, options, state, tracker, record):
+    """`verify --phase N --fresh` (GDE-33): the phase's whole suite, once, in a fresh clone of HEAD with its setup and its
+    builds. That run is the boundary proof and the close-out gate. A repeated call takes the run the first one started."""
+    import orkest_gate
+    runtime, phase = sys.modules[__name__], options['phase']
+    if options.get('box') or options['expect'] == 'red':
+        raise ValueError('--fresh runs the whole suite at the phase boundary. Verify a box, or a red, without --fresh and '
+                         'with the tests it affects')
+    suite = json.loads(options.get('command_json') or 'null')
+    if not isinstance(suite, list) or not suite or any(not isinstance(a, str) or not a for a in suite) or not all(split_chain(suite)):
+        raise ValueError('Verification requires a nonempty JSON argument vector')
+    unsaved = sorted(dirty_paths(repo).intersection(record['paths']))
+    if unsaved:
+        raise ValueError('A fresh clone holds only what is committed: commit ' + ', '.join(unsaved) + ' first')
+    records = state['phases']
+    others = [records[n] for n in planned_phases(tracker) if n != phase and boundary_proof(records.get(n) or {})]
+    last = phase == (planned_phases(tracker) or [phase])[-1]  # at the last boundary one clone covers the earlier phases too
+    argv = fresh_argv(repo, [dict(record, tests=[])] + (others if last else []), suite)
+    again = helper_command(repo) + ' verify --phase ' + phase + ' --fresh --command-json ' + quoted([json.dumps(suite)]) + (
+        ' --project ' + quoted([options['project']]) if options.get('project') not in (None, '.') else '') + (
+        ' --lane unattended' if state['options'].get('lane') == 'unattended' else '') + ''.join(
+        ' %s %s' % (flag, options[key]) for flag, key in (('--skip-budget', 'skip_budget'), ('--deadline-s', 'deadline_s')) if options.get(key) is not None) + (
+        ' --rerun' if options.get('rerun') else '')
+    taken = {receipt.get('gate_id') for item in records.values() for receipt in item.get('tests') or []}
+    head, answer = git(repo, 'rev-parse', 'HEAD'), None
+    with LockRefresher(repo, session_id(options)):
+        for folder in sorted(orkest_gate.gates_root(repo, runtime).glob('*-fresh-????????'), reverse=True):
+            meta = orkest_gate.load(folder / 'run.json') or {}
+            if (not meta.get('fresh') or meta.get('argv') != argv or meta.get('head_at_start') != head or
+                    meta.get('phase') != phase or str(meta.get('project')) != str(options['project'])):
+                continue
+            if folder.name in taken:
+                break  # the newest run was used already: an older one says nothing after it
+            verdict = orkest_gate.reconcile(repo, folder, runtime)
+            if not verdict or ((not options.get('rerun') or meta.get('rerun')) and verdict['outcome'] in ('pass', 'fail', 'not-qualifying', 'timeout', 'idle-timeout')):
+                answer = orkest_gate.wait(repo, folder.name, options.get('max_wait'), runtime, options)
+            break
+        if not answer:
+            try:
+                answer = orkest_gate.run(repo, dict(options, gate_command=argv, name='fresh', fresh=True, replaces_proof=True), runtime)
+            except ValueError as error:
+                if 'is live' not in str(error):
+                    raise
+                raise ValueError(str(error) + ' It tests an earlier commit or another command. When it has ended, or was cancelled, '
+                                 'repeat this `verify` call.')
+    if answer['action'] == 'gate-running':
+        answer = dict(answer, next_command=again, reason='The suite is running in a fresh clone. Repeat next_command until it answers')
+    return answer
+
+
+def refuse_whole(repo, options, record, argv):
+    """GDE-33: while a box is built, refuse a command that names no test and is known to be slow."""
+    import orkest_reuse
+    runtime = sys.modules[__name__]
+    if options.get('whole'):
+        return
+    seconds = orkest_reuse.durations(repo, runtime).get(orkest_reuse.digest(orkest_reuse.steps_of(repo, argv, runtime))) or 0
+    if seconds < orkest_reuse.SLOW_S or orkest_reuse.names_tests(repo, argv, runtime):
+        return
+    changed = dirty_paths(repo).intersection(record['paths']) or set(
+        git(repo, 'diff-tree', '--no-commit-id', '--name-only', '-r', 'HEAD').splitlines())
+    tests = orkest_reuse.affected_tests(repo, changed, runtime)
+    raise ValueError('This command took %d seconds last time and names no test. Check a box with the tests it affects%s. The whole '
+                     'suite runs once, at the phase boundary (`verify --phase N`, with `--fresh` in an unattended run). Add --whole '
+                     'to run it here anyway' % (seconds, ': ' + ', '.join(tests) if tests else ''))
 
 
 def refuse_useless_gate(repo, phases, argv, session):
@@ -3117,13 +3215,19 @@ def run_step(repo, options):
             raise ValueError('Verification project is outside the declared inventory')
         import orkest_gate
         import orkest_prep
+        import orkest_reuse
         requires = orkest_prep.parse_requires(phase_section(migration.read_text(repo / tracker['path']), phase) or '')
         skip_budget = options.get('skip_budget')
         if skip_budget is None:
             skip_budget = orkest_prep.declared_skip_budget(requires)
         started_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
         began = time.time()
-        gate_id, gate_note = options.get('gate'), None
+        gate_id, gate_note, reused = options.get('gate'), None, None
+        if options.get('fresh') and not gate_id:
+            answer = fresh_verify(repo, options, state, tracker, record)
+            if answer['action'] != 'gate-verdict':
+                return with_budget(answer)
+            gate_id = answer['id']
         if gate_id:
             verdict, output = orkest_gate.ingest(repo, gate_id, sys.modules[__name__])
             command, code = verdict['argv'], verdict['exit_code']
@@ -3141,6 +3245,9 @@ def run_step(repo, options):
                 gate_note = 'gate ran on different source (HEAD moved off its start); rerun it'
             elif not fingerprint:
                 gate_note = 'gate was not started with --phase, so its source cannot be matched; rerun it with --phase'
+            elif verdict.get('fresh') and dirty_paths(repo).intersection(record['paths']):
+                gate_note = 'the gate tested a clone of the commit, without your open edits; commit %s and run it again' % ', '.join(
+                    sorted(dirty_paths(repo).intersection(record['paths'])))
             elif fingerprint != current:
                 gate_note = 'gate ran on different source than the current tree; rerun it'
             elif options['expect'] != 'red' and not verdict['qualifying']:
@@ -3160,14 +3267,23 @@ def run_step(repo, options):
             if headless and limit > LONGEST_VERIFY_S:
                 raise ValueError('An unattended verify blocks at most ' + str(LONGEST_VERIFY_S) + ' seconds. ' +
                                  long_verify(repo, options, command))
-            try:
-                with LockRefresher(repo, session_id(options)):
-                    result = subprocess.run(direct_argv(command), cwd=str(repo), capture_output=True, text=True,
-                        encoding='utf-8', errors='replace', timeout=limit, shell=False)
-                output, code = result.stdout + result.stderr, result.returncode
-            except subprocess.TimeoutExpired as error:
-                output, code = str(error), 124
-        counts = chain_counts(command, output)
+            # GDE-33: an unchanged check that passed is evidence already. A red is always executed.
+            want = orkest_reuse.describe(repo, command, project, sys.modules[__name__], owned=record['paths'], requires=requires)
+            if options['expect'] == 'green' and not options.get('rerun'):
+                reused, _ = orkest_reuse.find(repo, want, sys.modules[__name__])
+            if reused:
+                output, code = reused['output'], 0
+            else:
+                if options.get('box'):
+                    refuse_whole(repo, options, record, command)
+                run_id = str(uuid.uuid4())
+                tracked = orkest_reuse.began(repo, want, run_id, 'verify', sys.modules[__name__])
+                try:
+                    with LockRefresher(repo, session_id(options)):
+                        output, code = run_steps(repo, command, limit)
+                except subprocess.TimeoutExpired as error:
+                    output, code = str(error), 124
+        counts = reused['counts'] if reused else chain_counts(command, output)
         red = options['expect'] == 'red'
         behavioral = record['tier'] in ('unit', 'integration', 'e2e') or any('test' in p.lower() for p in record['paths'])
         why = []
@@ -3204,16 +3320,25 @@ def run_step(repo, options):
         if source_fingerprint(repo, record['paths']) != current:
             why.append('phase source changed during verification')
         accepted = not why
-        receipt = dict(id=str(uuid.uuid4()), phase=phase, box=options.get('box'), project=project,
+        receipt = dict(id=run_id if not gate_id and not reused else str(uuid.uuid4()), phase=phase, box=options.get('box'), project=project,
             command=command, expected=options['expect'], exit_code=code, accepted=accepted,
             fingerprint=current, commit=git(repo, 'rev-parse', 'HEAD'), skip_budget=skip_budget,
             started_at=started_at, duration_s=round(time.time() - began, 1), **counts)
         if gate_id:
             receipt['gate_id'] = verdict['id']
+            if verdict.get('reused_from'):
+                receipt['reused_from'] = verdict['reused_from']
+        elif reused:
+            receipt['reused_from'] = orkest_reuse.named(reused)
         if why:
             receipt['reject_reason'] = '; '.join(why)
         receipt['output_sha256'] = hashlib.sha256(output.encode('utf-8')).hexdigest()
         save_json(metadata(repo) / 'receipts' / (receipt['id'] + '.json'), dict(receipt, output=output))
+        if not gate_id and not reused:
+            if tracked:
+                orkest_reuse.ended(repo, want, run_id, receipt, output, sys.modules[__name__], argv=command,
+                                   why='' if accepted else 'it was not accepted')
+            orkest_reuse.remember_duration(repo, command, receipt['duration_s'], sys.modules[__name__])
         with commit_lock(repo, session_id(options)):
             # H-11 (GDE-26): a parallel phase may have saved the run state meanwhile; add to what is there now.
             state = read_json(state_file, {})
@@ -3326,7 +3451,9 @@ def run_step(repo, options):
 
 def receipt_proof(receipts):
     return '; '.join(' '.join(r['command']) + ': ' + str(r['passed']) + '/' + str(r['total']) + ' passed, skipped=' +
-                     str(r['skipped']) + ', output sha256=' + r['output_sha256'] for r in receipts)
+                     str(r['skipped']) + ', output sha256=' + r['output_sha256'] +
+                     (' (reused from ' + r['reused_from']['kind'] + ' ' + r['reused_from']['id'] + ')' if r.get('reused_from') else '')
+                     for r in receipts)
 
 
 def ticked(text, box_id, proof):
@@ -3643,12 +3770,10 @@ def simple(repo, options):
     options['session'] = session
     try:
         with LockRefresher(repo, session):
-            result = subprocess.run(direct_argv(command), cwd=str(repo), capture_output=True, text=True,
-                encoding='utf-8', errors='replace', timeout=timeout, shell=False)
-        output, code = result.stdout + result.stderr, result.returncode
+            output, code = run_steps(repo, command, timeout)
     except subprocess.TimeoutExpired as error:
         output, code = str(error), 124
-    counts = test_counts(output)
+    counts = chain_counts(command, output)
     accepted = code == 0 and counts['failed'] == 0 and counts['errors'] == 0 and (not behavioral or counts['passed'] > 0)
     receipt = dict(id=str(uuid.uuid4()), route='simple', title=title, paths=paths, tier=tier, command=command,
         expected='green', exit_code=code, accepted=accepted, fingerprint=source_fingerprint(repo, paths),
@@ -3961,6 +4086,15 @@ def next_step(repo, state, tracker, saved, only=None):
             flag = ' --lane unattended' if saved.get('lane') == 'unattended' else ''
             result['parallel'] = dict(phases=open_phases, join=sibling['join'], commands=[
                 helper_command(repo) + ' next --phase ' + n + flag for n in open_phases])
+    if result['action'] == 'verify' and result.get('phase') and not result.get('box') and saved.get('lane') == 'unattended':
+        number = result['phase']
+        suite = boundary_proof(records.get(number) or {})
+        result['next_command'] = (helper_command(repo) + ' verify --phase ' + number + (' --fresh' if number == planned[-1] else '') +
+                                  ' --command-json ' + (quoted([json.dumps(suite)]) if suite else
+                                                        "'<the whole test suite, as a JSON list of words>'") + ' --lane unattended')
+        if number == planned[-1]:
+            result['reason'] += ('. Run the whole suite once, in a fresh clone: this run is also the QA evidence and the close-out '
+                                 'gate. The setup and the builds are added for you')
     if result['action'] == 'qa-pass':
         record = state['phases'][result['phase']]
         if record.get('pending_qa'):
@@ -4076,7 +4210,7 @@ def fresh_gates_for(repo, state, tracker):
     folder = metadata(repo) / 'gates'
     records = {number: record for number, record in (state.get('phases') or {}).items()
                if not adopted_phase(tracker, number)}
-    verdicts, latest = [], None
+    verdicts, latest, bad = [], None, []
     if folder.is_dir():
         head = git(repo, 'rev-parse', 'HEAD')
         for path in folder.glob('*/verdict.json'):
@@ -4092,12 +4226,17 @@ def fresh_gates_for(repo, state, tracker):
                     verdict.get('head_at_end') and verdict.get('fresh_head') == verdict.get('head_at_start') and
                     docs_only_since(repo, verdict['head_at_end'], head)):
                 verdicts.append(verdict)
+            elif verdict.get('head_at_start') and docs_only_since(repo, verdict['head_at_start'], head):
+                bad.append(verdict)  # GDE-33: a newer run of the same proof that did not pass takes an older pass back
     verdicts.sort(key=lambda verdict: verdict.get('finished') or '', reverse=True)
     covered, missing = {}, []
     for number in [n for n in tracker['phases'] if n in records]:
         tested = boundary_receipt(records[number]).get('passed')
         gate = next((verdict for verdict in verdicts if not gate_gaps(repo, records[number], verdict.get('argv')) and
                      (not tested or (verdict.get('counts') or {}).get('passed'))), None)
+        if gate and any((one.get('finished') or '') > (gate.get('finished') or '') and
+                        not uncovered_targets(records[number], one.get('argv'), repo) for one in bad):
+            gate = None
         if gate:
             covered[number] = gate
             continue
@@ -4252,7 +4391,11 @@ def boundary_step(repo, options, state, state_file, tracker, record):
         answer = dict(action='logbook', findings=findings, committed=False)
         if set(audit_diffs(state, tracker)) >= {n for n in planned_phases(tracker) if n not in scope[:-1]}:
             answer['audit_report'] = audit_template(repo, state, tracker)
-            answer['audit'] = 'Have a fresh auditor ' + AUDIT_HOW.format(path=answer['audit_report']) + '. ' + FIX_AFTER_QA
+            answer['full_run'] = sorted({(r.get('reused_from') or {}).get('id') or r.get('gate_id') or r['id'] for r in proof})
+            answer['audit'] = ('Have a fresh auditor ' + AUDIT_HOW.format(path=answer['audit_report']) + '. The whole suite already '
+                               'passed on this content (full_run): the auditor reads its log and runs checks of its own, and asks for '
+                               'the suite only through `gate run`, which takes that pass. It also checks that the command was the '
+                               'whole suite: the helper cannot know that. ' + FIX_AFTER_QA)
         return answer
     report = record.get('pending_qa')
     if (not report or report['source_head'] != record['source_head'] or
@@ -4462,9 +4605,9 @@ def audit_template(repo, state, tracker):
     return path.as_posix()
 
 
-FIX_AFTER_QA = ('To take a fix after QA: commit it with git, run `checkpoint --phase <N> --box <a ticked box of it>` to record '
-                'the commit, then `verify` without `--box`, `qa-pass`, `logbook` and `commit-phase` again, and a new '
-                'fresh gate; then have the new diff audited')
+FIX_AFTER_QA = ('To take a fix after QA: run the tests it affects, commit it with git, run `checkpoint --phase <N> --box <a ticked box of it>` to record '
+                'the commit, then `verify` without `--box` (an unattended run adds `--fresh`, so it is the new fresh gate too), '
+                '`qa-pass`, `logbook` and `commit-phase` again; then have the new diff audited')
 AUDIT_HOW = ('fill the audit report {path}: each done_when line gets a verdict (pass, fail or unsure) and evidence; '
              'commands lists {{"command", "result"}} for what the auditor ran itself; findings lists {{"finding", '
              '"resolution"}}, or stays empty')
@@ -5085,7 +5228,10 @@ def build_parser():
                         'one commit of the tracker')
     parser.add_argument('--replace', action='store_true', help='gate run: cancel a live run of the same name')
     parser.add_argument('--fresh', action='store_true', help='gate run: run the command in a temporary clone of HEAD '
-                        'outside the checkout (git clone, never a worktree), then remove it')
+                        'outside the checkout (git clone, never a worktree), then remove it; verify --phase N: run the '
+                        'whole suite once in such a clone, with the setup and the builds, as the phase\'s proof and its gate')
+    parser.add_argument('--rerun', action='store_true', help='verify, gate run: run the command even when the same check already passed on this content')
+    parser.add_argument('--whole', action='store_true', help='verify, gate run: check a box with a slow command that names no test')
     parser.add_argument('--no-queue', action='store_true', help='gate run: start at once instead of waiting for a machine-wide gate slot')
     parser.add_argument('--deadline-s', type=int, default=None)
     parser.add_argument('--idle-s', type=int, default=None)
@@ -5161,8 +5307,8 @@ def main(argv=None):
         parser.error('--restore is a doctor git option')
     if args.restore and args.fix:
         parser.error('--restore and --fix are separate runs: restore first, then --fix when it is wanted')
-    if args.fresh and not (args.command == 'gate' and args.query[:1] == ['run']):
-        parser.error('--fresh is a gate run option')
+    if args.fresh and not (args.command == 'verify' or (args.command == 'gate' and args.query[:1] == ['run'])):
+        parser.error('--fresh is an option of gate run and of verify --phase')
     if args.json and args.command != 'status':
         parser.error('--json is a status option')
     if args.summary and args.command not in ('inspect', 'start', 'doctor'):

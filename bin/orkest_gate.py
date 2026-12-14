@@ -214,6 +214,84 @@ def read_log(rundir, limit=8 * 1024 * 1024):
         return ''
 
 
+FAILURES_SHOWN = 200
+ANSI = re.compile(r'\x1b\[[0-9;]*[A-Za-z]')
+
+
+def log_lines(rundir):
+    """Every line of the whole log, unlike `read_log`: a failure can be far above its last 8 MB."""
+    try:
+        with (rundir / 'output.log').open('rb') as handle:
+            for raw in handle:
+                yield raw.decode('utf-8', errors='replace')
+    except OSError:
+        return
+
+
+def failed_names(lines):
+    """Names of the failed and errored tests in runner output, each once, in order: unittest, pytest, vitest, jest,
+    Playwright and dotnet test."""
+    names = {}
+    ruled = pytest = playwright = False
+    jest = None  # the file of the jest block being read
+    for line in lines:
+        line = ANSI.sub('', line).rstrip()
+        match = ruled and re.match(r'(?:FAIL|ERROR|UNEXPECTED SUCCESS): (.+)$', line)
+        ruled = line == '=' * 70
+        if match:
+            names[match.group(1)] = None
+        if re.match(r'=+ short test summary info =+$', line):
+            pytest = True
+        elif pytest and re.search(r'\b(passed|failed|errors?|skipped)\b.* in [\d.]+s\b', line) and \
+                not re.match(r'(FAILED|ERROR) ', line):
+            pytest = False
+        elif pytest:
+            match = re.match(r'(?:FAILED|ERROR) (.+?)(?: - .*)?$', line)
+            if match:
+                names[match.group(1)] = None
+        if re.match(r'\s+\d+ failed$', line):
+            playwright = True
+        elif playwright:
+            match = re.match(r'\s{4,}(\S.* \u203a .*?)[ \u2500-]*$', line)
+            if match:
+                names[match.group(1)] = None
+            else:
+                playwright = False
+        match = re.match(r' FAIL  (.+ (?:> .+|\[ .+ \]))$', line)  # vitest
+        if match:
+            names[match.group(1)] = None
+        match = re.match(r'(?:FAIL|PASS) +(\S+\.[cm]?[jt]sx?)(?: \(.*\))?$', line.lstrip())
+        if match:
+            jest = match.group(1)
+        match = jest and re.match(r'  \u25cf (.+)$', line)
+        if match and match.group(1) != 'Console':
+            names[jest if match.group(1) == 'Test suite failed to run' else '%s > %s' % (jest, match.group(1))] = None
+        match = re.match(r'  Failed (.+) \[(?:< )?\d[^\]]*\]$', line)  # dotnet test
+        if match:
+            names[match.group(1)] = None
+    return list(names)
+
+
+def failure_report(lines, counts, code, finished, log):
+    """The `failures` keys of a verdict. An empty list means nothing failed; unknown names are None with a note."""
+    names = failed_names(lines)
+    counted = counts.get('failed', 0) + counts.get('errors', 0)
+    notes = []
+    if not names:
+        if finished and code == 0 and not counted:
+            return dict(failures=[], failures_total=0, failures_note=None)
+        return dict(failures=None, failures_total=None, failures_note='failed test names are unknown: none recognised in '
+                    'the output of this run; read the log %s' % log)
+    if not finished:
+        notes.append('the run did not finish, so the list may be incomplete')
+    if len(names) > FAILURES_SHOWN:
+        notes.append('cut: the first %d of %d names' % (FAILURES_SHOWN, len(names)))
+    if len(names) != counted:
+        notes.append('%d names found but the runner summary counted %d failed or errored' % (len(names), counted))
+    return dict(failures=names[:FAILURES_SHOWN], failures_total=len(names),
+                failures_note='; '.join(notes) + '; read the log %s' % log if notes else None)
+
+
 def log_digest(rundir):
     digest = hashlib.sha256()
     try:
@@ -230,6 +308,7 @@ def write_verdict(rundir, verdict):
     target = rundir / 'verdict.json'
     if target.exists():
         return False
+    record_end(rundir, verdict)  # before the verdict: who waits for it then finds the slot free and the pass recorded
     lock = rundir / 'verdict.json.lock'
     try:
         handle = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -252,6 +331,34 @@ def write_verdict(rundir, verdict):
             lock.unlink()
         except OSError:
             pass
+
+
+def record_end(rundir, verdict):
+    """Tell the reuse ledger how this gate ended (GDE-33). Without the row, its run is never taken for another check."""
+    meta = load(rundir / 'run.json') or {}
+    if not meta.get('reuse') or verdict.get('reused_from'):
+        return
+    try:
+        import orkest
+        import orkest_reuse
+        repo, text = Path(meta['cwd']), (rundir / 'output.log').read_bytes().decode('utf-8', errors='replace')
+        orkest_reuse.ended(repo, meta['reuse'], meta['id'], dict(verdict.get('counts') or {}, exit_code=verdict.get('exit_code')),
+                           text, orkest, argv=meta['argv'], why='' if verdict.get('qualifying') else 'it did not qualify')
+        orkest_reuse.remember_duration(repo, meta['argv'], verdict.get('duration_s') or 0, orkest)
+    except Exception:
+        pass
+
+
+def reused_gate(repo, rundir, meta, found, runtime):
+    """A gate answered by an earlier pass on this content: its own verdict at this HEAD, with that run's output and counts and
+    its id in `reused_from`. Nothing ran."""
+    meta = dict(meta, finished=now(), started_child=None, detached=None)
+    write_json(rundir / 'run.json', meta)
+    (rundir / 'output.log').write_bytes(found['output'].encode('utf-8'))
+    verdict = build_verdict(repo, rundir, dict(meta, fresh_head=meta['head_at_start'] if meta['fresh'] else None), runtime, 0)
+    write_verdict(rundir, dict(verdict, duration_s=0, counts=found['counts'], reused_from=found['named']))
+    release_active(rundir.parent, meta)
+    return dict(action='gate-verdict', **gate_view(rundir, load(rundir / 'verdict.json')))
 
 
 def release_active(root, meta):
@@ -312,8 +419,9 @@ def build_verdict(repo, rundir, meta, runtime, code, outcome_hint=None, started_
     # Time spent queued for a slot is recorded apart; duration is the gate's own time.
     duration = round((finished - started).total_seconds() - (meta.get('queued_s') or 0), 1)
     budget = meta.get('budget_s')
+    failures = failure_report(log_lines(rundir), counts, code, not (flags or outcome == 'killed'), rundir / 'output.log')
     return dict(
-        schema=1, id=meta['id'], name=meta['name'], state='final', outcome=outcome, qualifying=qualifying,
+        failures, schema=1, id=meta['id'], name=meta['name'], state='final', outcome=outcome, qualifying=qualifying,
         exit_code=code, counts=counts, strict=meta['strict'], skip_budget=meta['skip_budget'], reasons=reasons,
         started=meta['started'], finished=finished.isoformat(), duration_s=duration, budget_s=budget,
         over_budget=bool(budget) and duration > budget, tier=meta.get('tier'), phase=meta.get('phase'),
@@ -777,9 +885,26 @@ def run(repo, options, runtime):
             if requires:
                 import orkest_prep
                 orkest_prep.refuse_unless_ready(repo, requires)
-    if options.get('fresh') and phases:
+    if options.get('fresh') and phases and not options.get('replaces_proof'):
         runtime.refuse_useless_gate(repo, phases, argv, runtime.session_id(options))
     single = phases[0] if len(phases) == 1 else None
+    import orkest_reuse
+    requires = {}
+    for phase in phases:
+        requires.setdefault('ports', []).extend(phase_requires(repo, phase, runtime).get('ports') or [])
+    try:
+        planned = runtime.active_state(repo, runtime.session_id(options)).get('phases') or {}
+    except (ValueError, OSError):
+        planned = {}
+    want = {} if options.get('dry') else orkest_reuse.describe(
+        repo, argv, options.get('project'), runtime, fresh=bool(options.get('fresh')), requires=requires,
+        owned={path for phase in phases for path in (planned.get(phase) or {}).get('paths') or []})
+    found = None if options.get('dry') or options.get('rerun') else orkest_reuse.find(repo, want, runtime)[0]
+    if single and not found and not options.get('fresh') and not options.get('dry') and (planned.get(single) or {}).get('paths'):
+        open_now = runtime.phase_section((Path(repo) / runtime.active_state(repo, runtime.session_id(options))['target'])
+                                         .read_text(encoding='utf-8'), single) or ''
+        if re.search(r'(?m)^- \[ \] ', open_now):  # boxes are still being built
+            runtime.refuse_whole(repo, options, planned[single], argv)
     root = gates_root(repo, runtime)
     root.mkdir(parents=True, exist_ok=True)
     active = root / (name + '.active')
@@ -817,7 +942,7 @@ def run(repo, options, runtime):
     rundir = root / gate_id
     rundir.mkdir(parents=True)
     meta = dict(
-        schema=1, id=gate_id, name=name, argv=argv, cwd=str(repo), head_at_start=head_of(repo),
+        schema=1, id=gate_id, name=name, argv=argv, rerun=bool(options.get('rerun')), cwd=str(repo), head_at_start=head_of(repo),
         source_fingerprint=diff_hash(repo), phase_fingerprint=phase_fingerprint(repo, single, runtime), session=runtime.session_id(options), phase=single,
         phases=phases if len(phases) > 1 else None,
         phase_fingerprints={p: phase_fingerprint(repo, p, runtime) for p in phases} if len(phases) > 1 else None,
@@ -825,13 +950,17 @@ def run(repo, options, runtime):
         strict=bool(options.get('strict')), skip_budget=int(options.get('skip_budget') or 0),
         deadline_s=int(options.get('deadline_s') or DEFAULT_DEADLINE_S), idle_s=int(options.get('idle_s') or 0),
         budget_s=options.get('budget_s'), started=now(), supersedes=supersedes, no_queue=bool(options.get('no_queue')),
-        fresh=bool(options.get('fresh')),
+        fresh=bool(options.get('fresh')), reuse=want if want.get('key') else None,
         host=os.environ.get('COMPUTERNAME') or os.environ.get('HOSTNAME') or '', supervisor_pid=None, child_pid=None,
         spawn_latency_s=None if options.get('dry') else spawn_latency())
     if options.get('dry'):
         release_active(root, meta)
         rundir.rmdir()
         return dict(action='gate-dry', preview=meta)
+    if found:
+        return reused_gate(repo, rundir, meta, dict(found, named=orkest_reuse.named(found)), runtime)
+    if not orkest_reuse.began(repo, want, gate_id, 'gate', runtime):
+        meta = dict(meta, reuse=None)
     write_json(rundir / 'run.json', meta)
     (rundir / 'heartbeat').write_bytes(str(int(time.time())).encode('ascii'))
     process, detached = start_supervisor(rundir, repo, meta)
@@ -898,6 +1027,11 @@ def gate_view(rundir, verdict):
             'over_budget', 'tier', 'head_at_start', 'head_at_end', 'strict', 'skip_budget', 'log_tail', 'detached',
             'spawn_latency_s', 'fresh')
     view = {k: verdict.get(k) for k in keys}
+    view.update({k: verdict.get(k) for k in ('failures', 'failures_total', 'failures_note')})
+    if 'failures' not in verdict:
+        view['failures_note'] = 'failed test names are unknown: this verdict does not record them; read the log'
+    if verdict.get('reused_from'):
+        view['reused_from'] = verdict['reused_from']
     view['verdict'] = str(rundir / 'verdict.json')
     view['log'] = str(rundir / 'output.log')
     return view

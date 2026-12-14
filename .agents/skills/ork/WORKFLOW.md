@@ -404,8 +404,20 @@ the exact promotion files and runs `workflow-git.py check-complete`. The helper
 passes its executed test receipts directly to the checker; an absent external
 rail does not waive the skill's own verification gate.
 
+A check that already passed on the same content is not run again: `verify` and
+`gate run` take that run as their evidence and name it in `reused_from`. The key is
+the command, the project, every file's content, the installed packages, the ignored
+files, the programs and the environment. Only Markdown in `docs/` or at the top may
+be left out, when the plan does not own it and no project file names it or reads
+documents by a pattern. Only a clean pass counts: nothing failed, skipped, retried, cut or moved,
+and the latest run decides. Whatever the key cannot describe runs again, and so does
+anything with `--rerun`.
+
 Verify a box with the narrowest target that holds its tests (one test class,
-`tools.test_x.SomeTests`) and leave whole modules to the phase gate. For final
+`tools.test_x.SomeTests`) and leave whole modules to the phase gate. A command that
+names no test and took a minute or more last time is refused for a box; `--whole`
+passes it. An unattended run proves its last phase with `verify --phase N --fresh`,
+one run of the whole suite in a fresh clone, which is its close-out gate too. For final
 verification run one gate over every phase, `gate run --phase all --name final
 -- <command naming every phase's modules>`, then `verify --phase N --gate <id>`
 once per phase. A covering gate counts for a phase only at HEAD, with that

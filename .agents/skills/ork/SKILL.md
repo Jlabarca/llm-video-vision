@@ -219,6 +219,8 @@ large shell heredoc.
    supervisor writes `verdict.json` last, so the result survives a dead session or a
    compaction. Never start it as a raw background job and never judge progress by
    reading a log tail. A foreground verification call over 10 minutes is a defect.
+   Before fixing a failed gate, read `failures` in its answer (every failed test, not the end of the log); a
+   `failures_note` says when the names are cut, incomplete or unknown, and then read the log.
 2. No end of turn without a verdict or a pending record. Report each gate as
    `VERDICT: pass|fail|not-qualifying|timeout|idle-timeout|killed|supervisor-lost|spawn-error`
    with the verdict path, or `PENDING` only when the harness cannot block longer, with the gate id,

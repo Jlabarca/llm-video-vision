@@ -4,13 +4,13 @@
       "cli_version": "2.1.341",
       "command": "claude --debug-file <private-log> -p <minimal-request>",
       "discovery": true,
-      "evidence_sha256": "d69d60fdeca61b496720db6c79307807f21b353c89b803716f0543bcd0a0fe11",
+      "evidence_sha256": "e94a6821e5097ed1fc279111db24e975cac9d81ff3b1e9a27062ef30d8168796",
       "evidence_summary": "Native SessionStart success with exact shipped wiring; project skill ork loaded; the model request then failed after the hook (the isolated home is not signed in).",
       "exact_wiring": true,
       "harness": "claude-code",
       "kind": "native-hook-dispatch",
-      "observed_date": "2026-12-13",
-      "source_commit": "785a76476d53f9558f6e182ea3a3cdf75baa9197",
+      "observed_date": "2026-12-14",
+      "source_commit": "ab82434e7501db4034cd0d4668271367a78f67f8",
       "source_sha256": {
         ".claude/settings.example.json": "d89800d67c60a1d09c8dd3db540bf3338c690d179282e7e498a50e34f9054fd4",
         ".codex/hooks.example.json": "6a2312dd32a340594cfa6559884f52ecf0714be97c945e6bc9967a8fce694ed5",
@@ -22,22 +22,22 @@
         "bin/orkest-startup.ps1": "e259a3a1f174d17f423d32eb119372713e7bf0e7dae2c2749cbdadf04578574f",
         "bin/orkest-startup.py": "9dd7972056a52690f34e39f3cbc1b7135b7bafafcbaad6db3dde5f7408cf3c74",
         "bin/orkest-startup.sh": "e9277bdd8e8f4a7a7ae8d8b412fff30704851baa1fbb53a0818385adfc2cf60d",
-        "bin/orkest.py": "6456a61ba2e6aa2082d6110078f170edf270ee8cd79c40aeb72f760253da97c1",
+        "bin/orkest.py": "f46d443f5bc9d7a049ce4252ff3672ed6d19abd51caac66df3b922d1c723ff98",
         "bin/orkest_core.py": "b1f80b1820d60fbc9afaae7695a90567ee3c1a43ae39730f44faef3d05dcf840",
         "bin/orkest_upgrade.py": "c4d8a06e6ee2a57bf185ddffe4dfbeb36d7360af9a6392794c1d5ce4b412d6d1",
         "harness-registry.json": "7ad6b5c2539de1cc2fd340351b7387313f75a855c1b8cbcec4b31f30356a2e6e",
-        "skills/ork/SKILL.md": "bda69378fe9ab2a599f328090919e28d1da224e5b5b7aa4002cf7fcb1e0653b1"
+        "skills/ork/SKILL.md": "6867a34cfc8ffa11a4ec96ba6fa39b2c6421960fcb1f0bcd5ea9df93e6064176"
       },
       "startup_exit": 0,
       "startup_status": "development"
     },
     "codex": {
       "deferred_by": "operator",
-      "deferred_reason": "Release with Claude Code acceptance only, as in v0.1-478; the Codex and Grok isolated homes need an operator sign-in and hook trust first",
+      "deferred_reason": "Standing operator decision of 2026-12-12: ship with Claude Code acceptance only; Codex and Grok follow after the Orkest/Paperclip decision (not asked again for v0.1-481)",
       "harness": "codex",
       "kind": "native-deferred",
-      "observed_date": "2026-12-13",
-      "source_commit": "785a76476d53f9558f6e182ea3a3cdf75baa9197",
+      "observed_date": "2026-12-14",
+      "source_commit": "ab82434e7501db4034cd0d4668271367a78f67f8",
       "source_sha256": {
         ".claude/settings.example.json": "d89800d67c60a1d09c8dd3db540bf3338c690d179282e7e498a50e34f9054fd4",
         ".codex/hooks.example.json": "6a2312dd32a340594cfa6559884f52ecf0714be97c945e6bc9967a8fce694ed5",
@@ -49,20 +49,20 @@
         "bin/orkest-startup.ps1": "e259a3a1f174d17f423d32eb119372713e7bf0e7dae2c2749cbdadf04578574f",
         "bin/orkest-startup.py": "9dd7972056a52690f34e39f3cbc1b7135b7bafafcbaad6db3dde5f7408cf3c74",
         "bin/orkest-startup.sh": "e9277bdd8e8f4a7a7ae8d8b412fff30704851baa1fbb53a0818385adfc2cf60d",
-        "bin/orkest.py": "6456a61ba2e6aa2082d6110078f170edf270ee8cd79c40aeb72f760253da97c1",
+        "bin/orkest.py": "f46d443f5bc9d7a049ce4252ff3672ed6d19abd51caac66df3b922d1c723ff98",
         "bin/orkest_core.py": "b1f80b1820d60fbc9afaae7695a90567ee3c1a43ae39730f44faef3d05dcf840",
         "bin/orkest_upgrade.py": "c4d8a06e6ee2a57bf185ddffe4dfbeb36d7360af9a6392794c1d5ce4b412d6d1",
         "harness-registry.json": "7ad6b5c2539de1cc2fd340351b7387313f75a855c1b8cbcec4b31f30356a2e6e",
-        "skills/ork/SKILL.md": "bda69378fe9ab2a599f328090919e28d1da224e5b5b7aa4002cf7fcb1e0653b1"
+        "skills/ork/SKILL.md": "6867a34cfc8ffa11a4ec96ba6fa39b2c6421960fcb1f0bcd5ea9df93e6064176"
       }
     },
     "grok": {
       "deferred_by": "operator",
-      "deferred_reason": "Release with Claude Code acceptance only, as in v0.1-478; the Codex and Grok isolated homes need an operator sign-in and hook trust first",
+      "deferred_reason": "Standing operator decision of 2026-12-12: ship with Claude Code acceptance only; Codex and Grok follow after the Orkest/Paperclip decision (not asked again for v0.1-481)",
       "harness": "grok",
       "kind": "native-deferred",
-      "observed_date": "2026-12-13",
-      "source_commit": "785a76476d53f9558f6e182ea3a3cdf75baa9197",
+      "observed_date": "2026-12-14",
+      "source_commit": "ab82434e7501db4034cd0d4668271367a78f67f8",
       "source_sha256": {
         ".claude/settings.example.json": "d89800d67c60a1d09c8dd3db540bf3338c690d179282e7e498a50e34f9054fd4",
         ".codex/hooks.example.json": "6a2312dd32a340594cfa6559884f52ecf0714be97c945e6bc9967a8fce694ed5",
@@ -74,14 +74,14 @@
         "bin/orkest-startup.ps1": "e259a3a1f174d17f423d32eb119372713e7bf0e7dae2c2749cbdadf04578574f",
         "bin/orkest-startup.py": "9dd7972056a52690f34e39f3cbc1b7135b7bafafcbaad6db3dde5f7408cf3c74",
         "bin/orkest-startup.sh": "e9277bdd8e8f4a7a7ae8d8b412fff30704851baa1fbb53a0818385adfc2cf60d",
-        "bin/orkest.py": "6456a61ba2e6aa2082d6110078f170edf270ee8cd79c40aeb72f760253da97c1",
+        "bin/orkest.py": "f46d443f5bc9d7a049ce4252ff3672ed6d19abd51caac66df3b922d1c723ff98",
         "bin/orkest_core.py": "b1f80b1820d60fbc9afaae7695a90567ee3c1a43ae39730f44faef3d05dcf840",
         "bin/orkest_upgrade.py": "c4d8a06e6ee2a57bf185ddffe4dfbeb36d7360af9a6392794c1d5ce4b412d6d1",
         "harness-registry.json": "7ad6b5c2539de1cc2fd340351b7387313f75a855c1b8cbcec4b31f30356a2e6e",
-        "skills/ork/SKILL.md": "bda69378fe9ab2a599f328090919e28d1da224e5b5b7aa4002cf7fcb1e0653b1"
+        "skills/ork/SKILL.md": "6867a34cfc8ffa11a4ec96ba6fa39b2c6421960fcb1f0bcd5ea9df93e6064176"
       }
     }
   },
-  "release": "v0.1-479",
+  "release": "v0.1-481",
   "schema": 1
 }
