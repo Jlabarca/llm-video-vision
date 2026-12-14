@@ -83,7 +83,8 @@ def restore_entries(repo, paths, entries):
 
 TICKET = 'Orkest-Ticket'
 TRAILER = re.compile(r'^[A-Za-z][A-Za-z0-9-]*: \S')
-HARNESS_SUBJECT = re.compile(r'^(feat|fix|polish|refactor|docs|test)\(orkest\): ')
+# `orkest`, or a tracker key since checkpoint subjects name their tracker (v0.1-471, GDE-23 H-1).
+HARNESS_SUBJECT = re.compile(r'^(feat|fix|polish|refactor|docs|test)\((orkest|[a-z][a-z0-9_]*-\d+)\): ')
 
 
 def has_ticket(message):
@@ -112,13 +113,27 @@ def with_ticket(message, ticket):
     return '\n\n'.join(paragraphs) + message[len(body):]
 
 
+def tracker_scopes(ticket, tracker):
+    """Subject scopes the harness writes for this tracker: `orkest`, its key (the ticket) and its file stem."""
+    scopes = {'orkest', (ticket or '').lower()}
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from orkest_core import tracker_stem
+        scopes.add((tracker_stem(tracker) or '').lower())
+    except ImportError:
+        pass
+    return scopes - {''}
+
+
 def ticket_advisory(repo, ticket, tracker):
     """Harness commits of this tracker without the trailer. Advisory: history before the trailer has none."""
     raw = git(repo, 'log', '--follow', '--format=%x1e%H%x1f%B', '--', tracker, check=False).stdout
+    scopes = tracker_scopes(ticket, tracker)
     missing = []
     for record in filter(None, raw.split('\x1e')):
         head, _, message = record.partition('\x1f')
-        if HARNESS_SUBJECT.match(message) and not has_ticket(message):
+        scope = re.match(r'^(?:feat|fix|polish|refactor|docs|test)\(([^)]+)\): ', message)
+        if scope and scope.group(1).lower() in scopes and not has_ticket(message):
             missing.append(head.strip())
     return {'code': 'ticket-trailer-missing', 'ticket': ticket, 'tracker': tracker,
             'missing': missing, 'severity': 'info'}

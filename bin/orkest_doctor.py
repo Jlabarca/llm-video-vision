@@ -157,7 +157,7 @@ def layout_facts(repo, docs, claims, runtime, findings):
         findings.append(finding('layout-mixed', 'docs', 'Legacy harness documents remain alongside the new layout', 'error'))
         if 'docs/LOGBOOK.md' in docs and 'docs/orkest/LOGBOOK.md' in docs:
             findings.append(finding('logbook-split', 'docs/LOGBOOK.md',
-                'Two logbooks: entries in docs/LOGBOOK.md belong in docs/orkest/LOGBOOK.md; the next migration folds them in '
+                'Two old logbooks: the next migration folds docs/LOGBOOK.md into docs/orkest/LOGBOOK.md '
                 'without losing a byte (or append them by hand and git rm the legacy file)', 'warn'))
     elif layout['needs_migration']:
         findings.append(finding('layout-migration-pending', 'docs', 'Validated migration is required before layout completion'))
@@ -169,7 +169,7 @@ def layout_facts(repo, docs, claims, runtime, findings):
             added = ''
         findings.append(finding('logbook-recreated', 'docs/LOGBOOK.md',
             'docs/LOGBOOK.md exists again after the layout moved the logbook to docs/orkest/LOGBOOK.md (' +
-            ('added in ' + added if added else 'not committed') + '); new entries belong in docs/orkest/LOGBOOK.md',
+            ('added in ' + added if added else 'not committed') + '); the record of a run is its tracker\'s notes, so nothing writes a logbook any more',
             'warn'))
     key = None
     try:
@@ -630,8 +630,7 @@ def apply_repairs(repo, template, options, report, runtime):
             _, claims = tracker_facts(repo, docs, runtime, [])
             writes, branches, skipped, details = repair_plan(repo, template, docs, claims, report, runtime, options)
             preview = dict(files=sorted(writes), changes=details, skipped=skipped,
-                           bookkeeping=(['docs/CONTEXT.md', 'docs/orkest/LOGBOOK.md', 'docs/orkest/reports/doctor-<id>.json']
-                                        if writes or branches else []),
+                           bookkeeping=(['docs/orkest/reports/doctor-<id>.json'] if writes or branches else []),
                            migration_first=bool(report['layout'].get('needs_migration')),
                            not_applied=sum(1 for item in report['findings'] if item.get('proposal')))
         except (ValueError, OSError, UnicodeError) as error:
@@ -676,24 +675,11 @@ def apply_repairs(repo, template, options, report, runtime):
         report.update(repair_status='no-safe-changes', committed=False, skipped_repairs=skipped, migrations=migrations)
         if not writes and not branches:
             return report
-        # Bookkeeping participates in exactly the same clean-file ownership gate.
-        context, log = 'docs/CONTEXT.md', 'docs/orkest/LOGBOOK.md'
-        for name in (context, log):
-            path = runtime.migration.checked_path(repo, name)
-            if git_read(repo, 'status', '--porcelain', '--untracked-files=all', '--', name):
-                report.update(repair_status='deferred', reason='Bookkeeping has local edits: ' + name)
-                return report
+        # D-90 (v0.1-475): the repair's record is its report file and its commit, not CONTEXT or a logbook.
         report_name = 'docs/orkest/reports/doctor-' + str(uuid.uuid4()) + '.json'
         date = datetime.date.today().isoformat()
         repairs = sorted(writes)
         summary = 'Safe doctor repairs: ' + ', '.join(repairs + [row['branch'] for row in branches])
-        # A planned repair of CONTEXT itself (a section merge) is the base, never the stale disk copy.
-        old_context = (writes[context].decode('utf-8') if context in writes else
-                       (repo / context).read_text(encoding='utf-8') if (repo / context).is_file() else '# Context\n')
-        old_log = (repo / log).read_text(encoding='utf-8') if (repo / log).is_file() else '# Logbook\n'
-        writes[context] = (old_context + '\nDoctor ' + date + ': ' + summary + '.\n').encode('utf-8')
-        writes[log] = (old_log + '\n## ' + date + ' — Orkest doctor\n\n### Accomplished\n\n- ' + summary +
-            '\n\n### Decisions\n\n- Preserved local/custom content and disabled handlers.\n\n### Blockers\n\n- Remaining findings stay diagnostic; no disputed repair inferred.\n\n### Next\n\n- Review remaining findings.\n').encode('utf-8')
         persisted = copy.deepcopy(report)
         for key in ('sessions', 'native_doctor'):
             diagnostic = persisted.pop(key, {})
@@ -705,7 +691,7 @@ def apply_repairs(repo, template, options, report, runtime):
                   for name in writes}
         deleted, applied, created_dirs = {}, [], []
         try:
-            for name in [context] + sorted(name for name in writes if name != context):
+            for name in sorted(writes):
                 path = runtime.migration.checked_path(repo, name)
                 if (path.read_bytes() if path.is_file() else None) != before[name]:
                     raise ValueError('Concurrent edit detected: ' + name)
@@ -728,7 +714,8 @@ def apply_repairs(repo, template, options, report, runtime):
                     raise ValueError('Branch became too young to delete: ' + name)
                 runtime.git(repo, 'branch', '-d', '--', name)
                 deleted[name] = head
-            commit = runtime.scoped_commit(repo, options, 'fix(orkest): repair verified doctor findings', sorted(writes), session, ticket='')
+            commit = runtime.scoped_commit(repo, options, 'fix(orkest): repair verified doctor findings\n\n' + date + ': ' +
+                                           summary + '.', sorted(writes), session, ticket='')
         except (ValueError, OSError):
             for name in reversed(applied):
                 path = runtime.migration.checked_path(repo, name)
@@ -781,7 +768,18 @@ def summarize(report, top=5):
     return keep
 
 
-TICKET_SUBJECT = re.compile(r'^(feat|fix|polish|refactor|docs|test)\(orkest\): ')
+# A harness subject: `orkest` scope, or (since v0.1-471) the tracker's key or file stem; ticket_facts checks which.
+TICKET_SUBJECT = re.compile(r'^(?:feat|fix|polish|refactor|docs|test)\(([a-z0-9][a-z0-9_.-]*)\): ', re.IGNORECASE)
+
+
+def tracker_scopes(tracker):
+    """The subject scopes the harness writes for one tracker."""
+    try:
+        from orkest_core import tracker_stem
+        stem = tracker_stem(tracker['path']) or ''
+    except ImportError:
+        stem = ''
+    return {'orkest', (tracker.get('id') or '').lower(), stem.lower()} - {''}
 
 
 DOC_LIMITS = dict(logbook_lines=5000, logbook_bytes=1000000, context_lines=300, todo_lines=500,
@@ -867,64 +865,47 @@ def logbook_entries(text):
     return entries
 
 
+RETIRED = ('docs/TODO.md', 'docs/BACKLOG.md', 'docs/orkest/LOGBOOK.md', 'docs/LOGBOOK.md', 'docs/orkest/logbook',
+           'docs/orkest/handoffs', 'docs/handoffs', 'docs/DOCS-PROTOCOL.md', 'docs/README.md')
+
+
 def living_doc_facts(repo, findings):
-    """Read-only: growth of the documents every session reads or appends to."""
+    """Read-only: the size of the project doc, and the docs D-90 retired (v0.1-475).
+
+    The project doc is `docs/PROJECT.md`, or `docs/CONTEXT.md` before the project folds. The harness no longer writes
+    or reads TODO, BACKLOG, LOGBOOK, handoffs, DOCS-PROTOCOL or the docs index; their files stay where they are, and
+    doctor says once, as information, that they can go and that `fold` builds the project doc."""
     repo = Path(repo)
     limits = doc_limits(repo, findings)
-    log = 'docs/orkest/LOGBOOK.md' if (repo / 'docs/orkest/LOGBOOK.md').is_file() else 'docs/LOGBOOK.md'
-    rotate = 'run `orkest.py logbook rotate` to move older entries into docs/orkest/logbook/'
-    if log == 'docs/LOGBOOK.md':
-        # Rotation only reads docs/orkest/LOGBOOK.md; a legacy logbook has to move there first.
-        rotate = 'migrate the layout first (`python bin/orkest-migrate.py --repo . --apply`), then ' + rotate
-    checks = [(log, 'logbook_lines', rotate),
-              ('docs/CONTEXT.md', 'context_lines', 'keep current state only; move settled history to the logbook'),
-              ('docs/TODO.md', 'todo_lines', 'keep the current sprint; move done and deferred items out'),
-              ('docs/README.md', None, '')]
-    for name, key, remedy in checks:
-        path = repo / name
-        if not path.is_file():
-            continue
-        raw = path.read_bytes()
-        text = raw.decode('utf-8', errors='replace')
+    folded = (repo / 'docs/PROJECT.md').is_file()
+    name = 'docs/PROJECT.md' if folded else 'docs/CONTEXT.md'
+    path = repo / name
+    if path.is_file():
+        text = path.read_bytes().decode('utf-8', errors='replace')
         lines = len(text.splitlines())
-        over = key and lines > limits[key]
-        if name == log and len(raw) > limits['logbook_bytes']:
-            over = True
-        if over:
-            findings.append(finding('living-doc-oversized', name, '%d lines, %d bytes (limit %d lines%s); %s' % (
-                lines, len(raw), limits[key], ', %d bytes' % limits['logbook_bytes'] if name == log else '', remedy)))
-        if name == log:
-            entries = logbook_entries(text)
-            previous = None
-            for heading, _ in entries:
-                match = re.match(r'(\d{4}-\d{2}-\d{2})\b', heading)
-                if not match:
-                    continue
-                if previous and match.group(1) < previous:
-                    findings.append(finding('logbook-order', name, 'Entry dated %s follows %s: entries must be '
-                                            'appended at the end, oldest first' % (match.group(1), previous)))
-                    break
-                previous = match.group(1)
-            large = []
-            for heading, body in entries:
-                counts, current = [], None
-                for line in body:
-                    if line.startswith('### '):
-                        current = 0
-                        counts.append(current)
-                    elif current is not None and line.startswith('- '):
-                        counts[-1] += 1
-                if counts and max(counts) > limits['entry_bullets']:
-                    large.append(heading)
-            if large:
-                findings.append(finding('logbook-entry-large', name, '%d entr%s with a section over %d bullets, first: %s; '
-                                        'put detail in a report and link it' % (len(large), 'y' if len(large) == 1 else 'ies',
-                                        limits['entry_bullets'], large[0]), 'info'))
-        else:
-            repeated = repeated_harness_headings(text)
-            if repeated:
-                findings.append(finding('living-doc-repeated-heading', name, 'Harness headings repeated: ' + ', '.join(
-                    '%s ×%d' % item for item in sorted(repeated.items())) + '; `orkest.py doctor --fix` merges them'))
+        if lines > limits['context_lines']:
+            findings.append(finding('living-doc-oversized', name, '%d lines (limit %d); keep %s' % (
+                lines, limits['context_lines'], 'one screen of hand-written text beside the generated block; move '
+                'superseded decisions to docs/archive/decisions.md' if folded else 'current state only, or run '
+                '`orkest.py fold` to build docs/PROJECT.md')))
+        repeated = repeated_harness_headings(text)
+        if repeated:
+            findings.append(finding('living-doc-repeated-heading', name, 'Harness headings repeated: ' + ', '.join(
+                '%s ×%d' % item for item in sorted(repeated.items())) + '; `orkest.py doctor --fix` merges them'))
+    if not folded and ((repo / 'docs/CONTEXT.md').is_file() or (repo / 'docs/ROADMAP.md').is_file()):
+        findings.append(finding('project-doc-unfolded', 'docs/PROJECT.md', 'No project doc yet: `orkest.py fold` '
+                                'drafts docs/PROJECT.md from CONTEXT.md and ROADMAP.md for you to read, then '
+                                '`fold --apply` commits it (D-90)', 'info'))
+    present = [name for name in RETIRED if (repo / name).exists()]
+    try:  # an ignored, untracked scratch folder (a local handoff) is not a document the project keeps
+        tracked = set(git_read(repo, 'ls-files', '--', *present).splitlines()) if present else set()
+        present = [name for name in present if any(path == name or path.startswith(name + '/') for path in tracked)]
+    except (OSError, ValueError):
+        pass
+    if present:
+        findings.append(finding('retired-docs-present', present[0], 'The harness no longer writes or reads ' +
+                                ', '.join(present) + ' (D-90: the board, git and the tracker replace them); they '
+                                'stay until a person removes them', 'info'))
 
 
 def ticket_facts(repo, trackers, findings):
@@ -938,15 +919,17 @@ def ticket_facts(repo, trackers, findings):
     if not names:
         return
     raw = git_read(repo, 'log', '--no-renames', '--format=%x1e%B%x1f', '--name-only',
-                   '-E', r'--grep=^(feat|fix|polish|refactor|docs|test)\(orkest\): ')
+                   '-E', r'--grep=^(feat|fix|polish|refactor|docs|test)\([A-Za-z0-9][A-Za-z0-9_.-]*\): ')
     missing = {}
     for record in filter(None, raw.split('\x1e')):
         message, _, files = record.partition('\x1f')
-        if not TICKET_SUBJECT.match(message) or re.search(r'(?mi)^Orkest-Ticket:', message):
+        subject = TICKET_SUBJECT.match(message)
+        if not subject or re.search(r'(?mi)^Orkest-Ticket:', message):
             continue
         for name in {Path(line.strip()).name for line in files.splitlines() if line.strip()}:
             for tracker in names.get(name, []):
-                missing[tracker['path']] = missing.get(tracker['path'], 0) + 1
+                if subject.group(1).lower() in tracker_scopes(tracker):
+                    missing[tracker['path']] = missing.get(tracker['path'], 0) + 1
     for path, count in sorted(missing.items()):
         findings.append(finding('ticket-trailer-missing', path, str(count) + ' harness commit(s) lack an '
                                 'Orkest-Ticket trailer; expected for history made before the trailer', 'info'))

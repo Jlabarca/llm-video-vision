@@ -36,7 +36,7 @@ NORM="$(printf '%s' "$TARGET" | tr '\\' '/' | tr -s '/')"
 case "$NORM" in
   docs/LOGBOOK.md|*/docs/LOGBOOK.md)
     if [ -f "$REPO_ROOT/docs/orkest/.layout" ]; then
-      printf '[tdd-gate] %s - docs/LOGBOOK.md was retired by the Orkest layout; append entries to docs/orkest/LOGBOOK.md instead. [warn]\n' "$TARGET" >&2
+      printf '[tdd-gate] %s - docs/LOGBOOK.md was retired by the Orkest layout; the tracker notes and git are the record (D-90). [warn]\n' "$TARGET" >&2
       log warn "legacy logbook write: $TARGET"; exit 1
     fi ;;
 esac

@@ -43,10 +43,10 @@ if echo "$PROMPT" | grep -qiE '\b(redesign|design doc|research doc|bootstrap-imp
     # GDC.1.5 — existence guard: never advertise an index that isn't on disk.
     echo ""
     if [ -f "$REPO_ROOT/docs/CAPABILITIES.md" ]; then
-        echo "> Reminder: shipped-capability index at [docs/CAPABILITIES.md](docs/CAPABILITIES.md) - verify any 'X has no Y' / 'only N producers' claim against it before writing (DOCS-PROTOCOL Rule 17)."
+        echo "> Reminder: shipped-capability index at [docs/CAPABILITIES.md](docs/CAPABILITIES.md) - verify any 'X has no Y' / 'only N producers' claim against it before writing (PROTOCOL Rule 17)."
         log_hook inject "design-prompt -> CAPABILITIES.md pointer"
     else
-        echo "> Reminder: shipped-capability index not seeded yet - create docs/CAPABILITIES.md via /promote-impl (create-with-header) or copy the template seed, then verify any 'X has no Y' claim against it (DOCS-PROTOCOL Rule 17)."
+        echo "> Reminder: shipped-capability index not seeded yet - create docs/CAPABILITIES.md via /promote-impl (create-with-header) or copy the template seed, then verify any 'X has no Y' claim against it (PROTOCOL Rule 17)."
         log_hook inject "design-prompt -> CAPABILITIES.md missing hint"
     fi
     # GDC.4.1 — fleet scope: sibling repos' capability indexes, from

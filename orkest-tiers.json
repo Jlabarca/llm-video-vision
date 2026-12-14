@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "_comment": "Plans name a tier (high, med, low) per phase, never a model. Each tool maps a tier to the name its subagents take; null means the tool cannot pick a model per subagent here, so the subagent runs on the session's model. Unattended runs use the gateway aliases. A missing name falls back to the run's own model and is logged.",
+  "tools": {
+    "claude-code": {"high": "opus", "med": "sonnet", "low": "haiku"},
+    "codex": {"high": null, "med": null, "low": null},
+    "grok": {"high": null, "med": null, "low": null}
+  },
+  "unattended": {"high": "tier-high", "med": "tier-med", "low": "tier-low"}
+}

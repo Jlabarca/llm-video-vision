@@ -1,38 +1,42 @@
 # Orkest documentation and execution protocol
 
 Project instructions and settled operator decisions take precedence. This is the
-canonical ten-rule protocol for the single `/orkest` skill. The mapping below
+canonical ten-rule protocol for the single `/ork` skill. The mapping below
 keeps historical rule references meaningful during the transition.
 
 ## Rule 1 — State, decisions and history
 
-Update `docs/CONTEXT.md` first when state changes. Record locked architecture
-decisions there with date and rationale. `TODO.md` holds the current sprint;
-`BACKLOG.md` holds deferred work. Append session history to
-`docs/orkest/LOGBOOK.md`, preserving every prior byte and entry. Each entry has
-Accomplished / Decisions / Blockers / Next. Do not duplicate state in references.
-When the logbook passes its size limit, the harness rotates it: whole entries move
-verbatim into `docs/orkest/logbook/<year>.md`, preserving every byte across LOGBOOK
-and its archives. Keep CONTEXT and TODO current: one line per tracker, no history.
-During deferred migration use the existing legacy logbook until its move commits.
+`docs/PROJECT.md` is the one project page. It has four sections: "At a glance",
+which `orkest.py roadmap` generates between its markers and nobody edits by hand;
+"What this is"; "Direction"; and "Decisions in force", one row per decision with
+date and rationale. When a decision is superseded, move its row verbatim to the
+append-only `docs/archive/decisions.md` and keep one line pointing to the row that
+replaced it. Do not write status by hand: the generated block, the trackers and
+Git hold it. A tracker's notes and its closing note are its history, and Git is
+the record of every change; no separate session log, sprint list or backlog is
+required. A project that still has `docs/CONTEXT.md` and `docs/ROADMAP.md` keeps
+them until a person runs `orkest.py fold --apply`, which builds PROJECT.md from
+them. Existing TODO, BACKLOG, LOGBOOK and handoff files are left alone and never
+deleted; the harness no longer writes them.
 
 ## Rule 2 — Document ownership and placement
 
 Product docs remain in `docs/`: design for intended architecture, research for
 possible work, reference for the verified current system, archive for settled
-history. Harness trackers, logbook, handoffs, reports and procedures belong in
-`docs/orkest/`. Keep root living documents ALL CAPS; use lowercase descriptive
-names in topic subfolders. Add a topic cluster when it earns its existence,
-not a one-file catch-all. Index actual documents in `docs/README.md`; remove stale
-links and temporary scaffolds after their purpose ends. Ephemeral handoffs are
-gitignored and topic-keyed, never committed. Update one canonical document per
-fact and link to it elsewhere. Diagrams use dark Mermaid configuration. Link
-real source paths, explain constraints and failure cases, and date stale claims.
+history. Harness trackers, reports and procedures belong in `docs/orkest/`.
+Keep root living documents ALL CAPS; use lowercase descriptive names in topic
+subfolders. Add a topic cluster when it earns its existence, not a one-file
+catch-all. Remove stale links and temporary scaffolds after their purpose ends.
+Compaction snapshots stay in Git's own directory, never committed. `AGENTS.md`
+is the one source of agent rules; `CLAUDE.md` is `@AGENTS.md` plus lines only
+Claude Code reads. Update one canonical document per fact and link to it
+elsewhere. Diagrams use dark Mermaid configuration. Link real source paths,
+explain constraints and failure cases, and date stale claims.
 
 ## Rule 3 — Ground design and maintain a living tracker
 
 Before a negative or sole-existence claim, sweep CAPABILITIES, reference files,
-done/legacy promoted trackers and CONTEXT milestones; cite the dated sweep.
+done/legacy promoted trackers and PROJECT.md (CONTEXT before a fold); cite the dated sweep.
 Read actual code before planning. A live tracker is `docs/orkest/<topic>.imp.md`,
 where `<topic>` is DESCRIPTION_NAME in lowercase, with a unique frontmatter ID
 and H1 `ID: DESCRIPTION_NAME`; filename and H1 agree casefolded. The ID is
@@ -45,14 +49,14 @@ three names or lifecycle folders. Allocate monotonically; never reset the counte
 or infer an ID from an issue/board. Done trackers go to `done/`; planned and
 parked trackers remain distinct and never auto-resume. Prefer at most five live
 trackers; park the overflow deliberately. Keep the continuation prompt, Open
-Questions, architecture, current state, bugs, tests, phase/model/effort table,
+Questions, architecture, current state, bugs, tests, phase/tier/effort table,
 evidenced checklist, exact key files and design rationale current. At most three
 grounded questions; resolve ordinary defaults, leave genuine human/deferred
 dependencies explicit. Human boxes require actual operator evidence.
 Genuinely simple work (at most two source files or documentation only, no new
 design or contract, one commit) may skip the tracker through the simple helper;
-it still requires executed verification, an exact-path commit and a logbook
-entry. Project rules may exclude the route.
+it still requires executed verification and an exact-path commit whose message
+carries the notes. Project rules may exclude the route.
 
 ## Rule 4 — Plan and test behavior
 
@@ -136,6 +140,11 @@ branch; otherwise use the default. A project may declare its own layout in
 `integration` overrides the inference, and `also` lists globs of further long-lived
 working branches. Attended runs and Update accept the integration branch or a
 declared one and refuse any other; unattended runs still keep their own branch.
+A runner (Orkest's launcher, a Paperclip task) may instead name the run's branch in
+`ORKEST_RUN_BRANCH`: when it equals the current branch the helper accepts it for that
+session, with no `.orkest/branches.json` edit or commit, and an unattended run takes
+it as its own branch when `--own-branch` is absent. It never makes the integration
+branch an unattended run's own.
 A malformed layout fails closed and `doctor` reports it. Report stale branches. A skill never performs
 the release merge back to default. Branch cleanup requires old, zero-ahead,
 no-worktree graph proof and `git branch -d`; patch-equivalent class C is a report
@@ -143,8 +152,8 @@ for a person, never deletion proof. Keep unmerged/young/in-use branches.
 
 ## Rule 7 — Continue the authorized run
 
-A person invoking default `/orkest` authorizes grounded bootstrap, all runnable
-phases, QA, logbook, final audit and committed promotion. Continue after green
+A person invoking default `/ork` authorizes grounded bootstrap, all runnable
+phases, QA, phase notes, final audit and committed promotion. Continue after green
 tests and phase boundaries. Only explicit limits or the real stop set halt:
 a build/test failure surviving one fix, unsatisfied policy/review escalation,
 another writer, mandatory missing input, unresolved deferred dependency, an
@@ -159,7 +168,8 @@ Separate DECIDE from APPLY. The person's default run, or explicit promotion
 decision, supplies DECIDE. Mechanical APPLY verifies all preconditions, truthful
 reference, complete committed evidence, no open bugs/do-not-promote marker,
 fresh phase/project verification and owned-clean final diff, then moves the
-tracker, rebases links, updates indices/state/CAPABILITIES and appends logbook.
+tracker, rebases links, writes the tracker's closing note and updates CAPABILITIES
+when the project has one.
 Make exactly one promotion commit; run check-complete. Do not ask a second
 confirmation. A failed precondition is a repair punch list, never "proceed
 anyway?". Never promote from inference, a no-commit run or the unattended lane.
@@ -190,6 +200,21 @@ refuses because an edit overlaps a migrated file, nothing changes and migration 
 
 Origin determines the lane; a person leaving a session open does not make it AFK.
 A scheduler/AFK run requires its explicit existing target and own branch/worktree.
+Two exceptions (Rule 24). First (v0.1-475): a run started from a ticket
+(`ORKEST_TICKET`) may bootstrap its tracker from that ticket's description, which
+the runner writes outside the checkout (`/orkest/ticket.md` or the file
+`ORKEST_TICKET_FILE` names). The description says what to build and has a "Done
+when" list; bootstrap makes one box per item and records the description's hash
+in `## Acceptance (ticket)`, and later steps refuse if it changed. Second
+(v0.1-472): with no tracker, it may bootstrap one from a goal file a person committed, named at `start --goal FILE` and `bootstrap --goal
+FILE`. The file must be a regular file tracked at HEAD, unchanged in the index and
+worktree, outside the harness's own documents, last committed before the run started
+on the integration branch (or under a runner's `ORKEST_RUN_BASE`) and not by the run
+(its Session-Id or Orkest-Run trailer), with a heading containing "Done when"
+followed by a numbered or bulleted list. Bootstrap copies that list verbatim into the tracker's `## Acceptance (goal)`
+section with the file's blob; from then on verify, checkpoint and promote refuse if
+the file changed. Without such a ticket or goal the refusal stands, and adopt stays
+interactive-only.
 It cannot start with any unchecked human box or repo-scope agent-blocked marker;
 cannot tick human boxes, edit peer trackers, write outside its worktree, change
 branches, merge, rebase, push, run any submodule operation, migrate, promote or
@@ -208,15 +233,15 @@ permission grant. Existing external callers must be compatible before retirement
 
 | Old rule | New rule | Protection retained |
 |---|---|---|
-| 1 | 1 | CONTEXT first |
-| 2 | 1 | Sprint/backlog, append-only four-section logbook |
+| 1 | 1 | PROJECT.md first (D-90; was CONTEXT) |
+| 2 | 1 | Superseded decisions archived verbatim; tracker notes and Git as history (D-90) |
 | 3 | 2 | Research/reference/archive lifecycle |
 | 4 | 1–2 | Reference describes current system, not milestones |
 | 5 | 2 | Technical quality, real links, dark diagrams |
 | 6 | 2 | One update point per fact |
 | 7 | 2 | Temporary docs expire |
-| 8 | 1 | Architecture decisions in CONTEXT |
-| 9 | 2 | README index |
+| 8 | 1 | Decisions in force in PROJECT.md |
+| 9 | 2 | One canonical document per fact |
 | 10 | 2–3 | Root naming, bounded live trackers |
 | 11 | 2 | Earned topic clusters |
 | 12 | 3, 8 | Living tracker and mechanical promotion |

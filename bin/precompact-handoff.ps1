@@ -1,9 +1,11 @@
 #!/usr/bin/env pwsh
 # bin/precompact-handoff.ps1
 # PreCompact hook (CC-NATIVE-WINS.1 + DISCIPLINE-HARDENING.5). Before Claude Code
-# compacts context, (a) snapshot the transcript to a stable gitignored location, and
-# (b) AUTO-AUTHOR a topic-keyed $handoffRoot/<FEATURE>.md from on-disk state so the
-# next session resumes without the operator remembering the ~120k smart-zone limit.
+# compacts context, (a) snapshot the transcript to a stable location, and
+# (b) AUTO-AUTHOR a topic-keyed <FEATURE>.md from on-disk state so the next session
+# resumes without the operator remembering the ~120k smart-zone limit. Since D-90
+# (v0.1-475) both live in <git-dir>/orkest/precompact, never in docs/: handoff files are
+# retired, and the tracker plus git are the record.
 # Deterministic (a hook can't LLM-compress) — a structured snapshot, not the smart
 # /handoff artifact, but far better than a bare nudge. ALWAYS exits 0; never blocks.
 $ErrorActionPreference = 'SilentlyContinue'
@@ -15,12 +17,16 @@ try { $j = $raw | ConvertFrom-Json -ErrorAction Stop } catch { $j = $null }
 
 $tp = if ($j) { $j.transcript_path } else { $null }
 $trigger = if ($j -and $j.trigger) { $j.trigger } else { 'unknown' }
-$cwd = (Resolve-Path "$PSScriptRoot/..").Path   # repo root, not the session cwd: a session opened in docs/ must not grow docs/docs/handoffs
+$cwd = (Resolve-Path "$PSScriptRoot/..").Path   # repo root, not the session cwd
 
-$recordRoot = if (Test-Path (Join-Path $cwd 'docs/orkest')) { 'docs/orkest' } else { 'docs' }
-$handoffRoot = "$recordRoot/handoffs"
-$logbookPath = "$recordRoot/LOGBOOK.md"
-$hd = Join-Path $cwd $handoffRoot
+$gitDir = ''
+try { $gitDir = ((& git -C $cwd rev-parse --absolute-git-dir 2>$null) -join '').Trim() } catch { }
+if (-not $gitDir) {
+    [Console]::Error.WriteLine("[precompact] context compacting ($trigger) - not a Git checkout; no snapshot written.")
+    exit 0
+}
+$hd = Join-Path $gitDir 'orkest/precompact'
+$handoffRoot = $hd.Replace('\', '/')
 if (-not (Test-Path $hd)) { New-Item -ItemType Directory -Force -Path $hd | Out-Null }
 $stamp = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
 
@@ -69,14 +75,7 @@ foreach ($impl in ($implFiles | Sort-Object LastWriteTime -Descending)) {
 }
 
 if ($feature) {
-    # LOGBOOK tail (last entry) + git diff stat since HEAD — the "what just happened".
-    $logTail = ''
-    $logbook = Join-Path $cwd $logbookPath
-    if (Test-Path $logbook) {
-        $lines = Get-Content $logbook -ErrorAction SilentlyContinue
-        $idx = ($lines | Select-String -Pattern '^## ' | Select-Object -First 1).LineNumber
-        if ($idx) { $logTail = ($lines[($idx - 1)..([Math]::Min($idx + 14, $lines.Count - 1))] -join "`n") }
-    }
+    # git diff stat since HEAD — the "what just happened".
     $gitStat = ''
     try { Push-Location $cwd; $gitStat = ((& git diff --stat HEAD 2>$null) -join "`n"); Pop-Location } catch { }
 
@@ -88,16 +87,13 @@ if ($feature) {
 > /handoff for a richer resume. Overwritten on each compaction (topic-keyed).
 
 ## Read first
-1. $implPath — the active tracker
-2. $logbookPath — latest entry (excerpt below)
-3. docs/CONTEXT.md — living state
+1. $implPath — the active tracker (its notes are the run's record)
+2. docs/PROJECT.md — the project doc (docs/CONTEXT.md before the fold)
+3. ``git log`` — what the run committed
 
 ## You are here
 - Active phase: **$activePhase**
-- IMPL: $implPath
-
-## Latest LOGBOOK entry
-$logTail
+- Tracker: $implPath
 
 ## Uncommitted work (git diff --stat HEAD)
 ``````
@@ -107,8 +103,8 @@ $gitStat
 $liveMd
 
 ## Resume prompt
-Continue $feature from the first unchecked box ($activePhase). Read the IMPL + the
-LOGBOOK excerpt above, verify the uncommitted diff, then proceed. If gates are listed
+Continue $feature from the first unchecked box ($activePhase). Read the tracker and
+its latest notes, verify the uncommitted diff, then proceed. If gates are listed
 above, wait for them instead of relaunching their commands.
 "@
     Set-Content -Path (Join-Path $hd "$feature.md") -Value $handoff -ErrorAction SilentlyContinue

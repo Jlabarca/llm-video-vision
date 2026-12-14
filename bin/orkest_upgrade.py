@@ -45,8 +45,13 @@ def read(root, name, runtime, default=None):
     return json.loads(path.read_text(encoding='utf-8-sig')) if path.is_file() else default
 
 
+def suite_skill(registry):
+    """The one skill a release installs: `ork` since v0.1-476 (D-91), `orkest` before."""
+    return registry.get('suite_skill') or 'orkest'
+
+
 def native_sources(registry):
-    return {'harness-registry.json', registry['authoring'] + '/orkest/SKILL.md',
+    return {'harness-registry.json', registry['authoring'] + '/' + suite_skill(registry) + '/SKILL.md',
             '.claude/settings.example.json', '.codex/hooks.example.json', '.grok/hooks.example.json',
             *('bin/orkest-' + name + suffix for name in ('startup', 'hooks') for suffix in ('.py', '.ps1', '.sh'))}
 
@@ -67,6 +72,10 @@ def native_acceptance(template, manifest, registry, runtime):
         receipts = bundle.get('receipts')
         if not isinstance(receipts, dict) or set(receipts) != names:
             return False
+        # GDE-27: a person may defer one harness's native acceptance (`native-deferred`, with who and why); it pins the
+        # shipped files like any receipt but is evidence of nothing, so at least one harness must have dispatched.
+        if not any(isinstance(r, dict) and r.get('kind') == 'native-hook-dispatch' for r in receipts.values()):
+            return False
         for name in names:
             entry, receipt = entries[name], receipts[name]
             if not isinstance(entry, dict) or not isinstance(receipt, dict):
@@ -78,8 +87,13 @@ def native_acceptance(template, manifest, registry, runtime):
                 return False
             commit = receipt.get('source_commit', '')
             if (not isinstance(commit, str) or not re.fullmatch('[0-9a-f]{40}', commit)
-                    or entry.get('source_commit') != commit or receipt.get('harness') != name
-                    or receipt.get('kind') != 'native-hook-dispatch'
+                    or entry.get('source_commit') != commit or receipt.get('harness') != name):
+                return False
+            if receipt.get('kind') == 'native-deferred':
+                if not all(isinstance(receipt.get(key), str) and receipt[key].strip()
+                           for key in ('deferred_by', 'deferred_reason')):
+                    return False
+            elif (receipt.get('kind') != 'native-hook-dispatch'
                     or receipt.get('exact_wiring') is not True or receipt.get('discovery') is not True
                     or type(receipt.get('startup_exit')) is not int or receipt['startup_exit'] != 0
                     or not isinstance(receipt.get('cli_version'), str) or not receipt['cli_version']
@@ -241,13 +255,16 @@ def inspect(repo, template, options, runtime):
                 roots.append(root)
     if not native_acceptance(template, manifest, registry, runtime):
         return report('native-acceptance-required', reason='All three native startup/discovery checks must pass before live cutover')
-    canonical_root = registry['authoring'] + '/orkest'
+    suite = suite_skill(registry)
+    if not re.fullmatch(r'[a-z][a-z0-9-]*', suite) or suite in manifest.get('legacy_skills', {}):
+        raise ValueError('The suite skill needs a plain name that is not a retired one')
+    canonical_root = registry['authoring'] + '/' + suite
     canonical = files(template, canonical_root, runtime)
     if canonical_root + '/SKILL.md' not in canonical:
         raise ValueError('The single canonical skill is absent')
     aliases = registry.get('aliases', [])
     if not isinstance(aliases, list) or any(not isinstance(a, str) or not re.fullmatch(r'[a-z][a-z0-9-]*', a)
-                                            or a == 'orkest' or a in manifest.get('legacy_skills', {}) for a in aliases):
+                                            or a == suite or a in manifest.get('legacy_skills', {}) for a in aliases):
         raise ValueError('Registry aliases must be short unique names that are neither the suite skill nor a retired skill')
     for alias in aliases:
         alias_root = registry['authoring'] + '/' + alias
@@ -287,6 +304,9 @@ def inspect(repo, template, options, runtime):
             preserved.append(legacy_record)
             continue
         target = runtime.migration.checked_path(repo, name)
+        if name == 'docs/PROJECT.md' and not target.exists() and any(
+                runtime.migration.checked_path(repo, old).exists() for old in ('docs/CONTEXT.md', 'docs/ROADMAP.md')):
+            continue  # D-90: `orkest.py fold` writes this project doc from the old ones; a placeholder would block it
         if not target.exists() or digest(target.read_bytes()) in manifest.get('legacy_files', {}).get(name, []):
             desired[name] = data
         else:
@@ -574,12 +594,20 @@ def lifecycle_plan(repo, template, runtime, overwrite=False):
         else:
             add(name, 'keep', digest(current), digest(data), 'local edit preserved')
     for root in facts['retire_roots']:
-        for name in sorted(facts['manifest'].get('legacy_skills', {})):
+        for name, approved in sorted(facts['manifest'].get('legacy_skills', {}).items()):
             for path, data in sorted(files(repo, root + '/' + name, runtime).items()):
-                add(path, 'remove', digest(data), None, 'retired skill')
+                shipped = digest(data) in approved.get(path[len(root + '/' + name) + 1:], [])
+                add(path, 'remove', digest(data), None, 'retired skill' if shipped else
+                    'retired skill; not the shipped text, a copy stays in the upgrade backups')
     for name, data in sorted(hook_plans(repo, template, facts['manifest'], runtime).items()):
         current = (repo / name).read_bytes() if (repo / name).is_file() else None
         add(name, 'change' if current is not None else 'add', digest(current), digest(data), 'hook wiring')
+    rules = agent_rules(repo, template, facts['manifest'], runtime)
+    if rules and (rules['writes'] or rules.get('skipped')):
+        # D-90: the rules merge rewrites what a person wrote in two files, so the preview says so and its hash covers it.
+        plan['agent_rules'] = dict(files=sorted(rules['writes']), **(
+            {'skipped': rules['skipped']} if rules.get('skipped') else
+            {key: rules['report'][key] for key in ('moved', 'kept_in_claude', 'notes')}))
     if plan['counts']['keep']:
         plan['blockers'].append(dict(code='local-edits', reason='%d harness file(s) have local edits; review them, '
                                      'or plan with overwrite' % plan['counts']['keep']))
@@ -591,7 +619,7 @@ def lifecycle_plan(repo, template, runtime, overwrite=False):
         plan['blockers'].append(dict(code='git-operation', reason='A %s is in progress in this checkout' % operation))
     if runtime.lock_fields(repo):
         plan['blockers'].append(dict(code='writer-active', reason='A run holds this checkout; apply after it finishes'))
-    if not plan['files'] and mode == 'update' and compare(installed, plan['to']) == 'current':
+    if not plan['files'] and not plan.get('agent_rules', {}).get('files') and mode == 'update' and compare(installed, plan['to']) == 'current':
         plan['mode'] = 'none'
     plan['applicable'] = not plan['blockers'] and plan['mode'] != 'none'
     plan['plan_hash'] = plan_hash(plan)
@@ -628,7 +656,12 @@ def settled(repo, journal, runtime):
 
 
 def nothing_to_install(repo, template, runtime, facts):
-    """True when every file to install already has the release bytes and no wiring, layout or retirement is left."""
+    """True when every file to install already has the release bytes and no wiring, layout, retirement or rules merge
+    is left. A merge that uncommitted edits hold back does not count: there is nothing to write yet."""
+    rules = agent_rules(repo, template, facts['manifest'], runtime)
+    if rules and set(rules['writes']) and not set(rules['writes']) & set(
+            runtime.git(repo, 'diff', '--name-only', 'HEAD', '-z').split('\0')):
+        return False
     return (all((repo / name).is_file() and (repo / name).read_bytes() == data for name, data in facts['desired'].items())
             and not hook_plans(repo, template, facts['manifest'], runtime) and not runtime.layout(repo)['needs_migration']
             and not any(files(repo, root + '/' + name, runtime) for root in facts['retire_roots']
@@ -645,6 +678,53 @@ def already_current(repo, template, runtime, facts):
     journal = runtime.read_json(metadata_path(repo, 'upgrade/journal.json', runtime), {})
     return ('complete' in journal.get('completed', []) and journal.get('identity') == facts['identity']
             and nothing_to_install(repo, template, runtime, facts))
+
+
+def agent_rules(repo, template, manifest, runtime):
+    """D-90: {writes: {AGENTS.md, CLAUDE.md: bytes}, report} merging CLAUDE.md into AGENTS.md, or None.
+
+    Only for an adopter (never the distribution itself) and only when the template's AGENTS.md carries the harness
+    section. Paragraphs the harness shipped before (`seed_paragraphs`) are replaced by the current section; every other
+    paragraph is kept: CLAUDE.md's move into AGENTS.md, Claude-only ones stay under `@AGENTS.md`."""
+    if Path(template).resolve() == Path(repo).resolve():
+        return None
+    import orkest_project
+    source = Path(template) / 'AGENTS.md'
+    template_agents = source.read_bytes().decode('utf-8') if source.is_file() else ''
+    if orkest_project.HARNESS_HEADING not in template_agents:
+        return None
+    texts = {}
+    for name in ('AGENTS.md', 'CLAUDE.md'):
+        path = runtime.migration.checked_path(repo, name)
+        try:
+            texts[name] = path.read_bytes().decode('utf-8') if path.is_file() else None
+        except UnicodeDecodeError:
+            return dict(writes={}, report=None, skipped=name + ' is not UTF-8, so the rules were not merged; save it as '
+                                                               'UTF-8 and run Update again')
+    if texts['AGENTS.md'] is None and texts['CLAUDE.md'] is None:
+        return None
+    for name, text in texts.items():
+        if orkest_project.open_fence(text):
+            # The harness section would land inside the fence, and every later Update would add another one.
+            return dict(writes={}, report=None, skipped=name + ' ends inside a code fence that is never closed, so the '
+                                                               'rules were not merged; close it and run Update again')
+    shipped = manifest.get('seed_paragraphs') or []
+    merged = orkest_project.merge_agent_rules(texts['AGENTS.md'], texts['CLAUDE.md'], template_agents, shipped)
+    if not merged:
+        return dict(writes={}, report=None)
+    agents, claude, report = merged
+    for _ in range(3):  # write the settled form, so the next Update finds nothing to do
+        again = orkest_project.merge_agent_rules(agents, claude, template_agents, shipped)
+        if not again:
+            break
+        agents, claude = again[0], again[1]
+    else:
+        return dict(writes={}, report=None, skipped='merging CLAUDE.md into AGENTS.md would not settle, so both were left '
+                                                    'alone; move the shared rules to AGENTS.md by hand')
+    writes = {name: text.encode('utf-8') for name, text in (('AGENTS.md', agents), ('CLAUDE.md', claude))
+              if text != texts[name]}
+    report['result'] = agents
+    return dict(writes=writes, report=report)
 
 
 def apply_stages(repo, template, options, runtime, facts, session):
@@ -679,7 +759,7 @@ def apply_stages(repo, template, options, runtime, facts, session):
     owned_path = metadata_path(repo, 'upgrade/owned.json', runtime)
     owned = runtime.read_json(owned_path, {})
     count = 0
-    retired_custom = []
+    retired_custom = journal.setdefault('retired_customized', [])  # kept across an interrupted Update
 
     def save():
         runtime.save_json(journal_path, journal)
@@ -728,10 +808,12 @@ def apply_stages(repo, template, options, runtime, facts, session):
         checkpoint(stage)
 
     # Replay every write-ahead operation before planning later stages.
-    for op in list(journal['operations']):
+    for index, op in enumerate(list(journal['operations'])):
         path = runtime.migration.checked_path(repo, op['path'])
         current = digest(path.read_bytes() if path.is_file() else None)
-        if current == op['after']:
+        # A later stage may have rewritten the same path (AGENTS.md is installed, then merged).
+        if current == op['after'] or any(later['path'] == op['path'] and current == later['after']
+                                         for later in journal['operations'][index + 1:]):
             continue
         if current != op['before']:
             raise ValueError('Interrupted upgrade conflicts with local content: ' + op['path'])
@@ -767,16 +849,21 @@ def apply_stages(repo, template, options, runtime, facts, session):
     # Customized legacy directories stay entirely intact, including owned siblings.
     for root in facts['retire_roots']:
         for name, approved in sorted(facts['manifest'].get('legacy_skills', {}).items()):
-            if name == 'orkest' or not re.fullmatch(r'[a-z][a-z0-9-]*', name):
+            if name == suite_skill(read(template, 'harness-registry.json', runtime, {})) or not re.fullmatch(r'[a-z][a-z0-9-]*', name):
                 raise ValueError('Unsafe retired skill name')
             prefix = root + '/' + name
             existing = files(repo, prefix, runtime)
             unknown = [path for path, data in existing.items() if digest(data) not in approved.get(path[len(prefix) + 1:], [])
                        or path in dirty or (path not in tracked and owned.get(path) != digest(data))]
             if unknown:
-                # The superseded skill is replaced by /orkest. Its bytes go to the transaction's image store
+                # The superseded skill is replaced by /ork. Its bytes go to the transaction's image store
                 # (recoverable by hash), and committed ones also stay in Git history; the Update does not stop.
-                retired_custom.append(dict(path=prefix, files=unknown))
+                entry = next((item for item in retired_custom if item['path'] == prefix), None)
+                if entry is None:
+                    entry = dict(path=prefix, files=[], backups={})
+                    retired_custom.append(entry)
+                entry['backups'].update({path: digest(existing[path]) for path in unknown})
+                entry['files'] = sorted(entry['backups'])
             for path in sorted(existing):
                 mutate('retire', path, None, [digest(existing[path])], keep_dirty=path in unknown)
             for op in journal['operations']:
@@ -791,6 +878,16 @@ def apply_stages(repo, template, options, runtime, facts, session):
     for name, data in configuration.items():
         current = (repo / name).read_bytes() if (repo / name).is_file() else None
         mutate('configure', name, data, [digest(current)])
+    # D-90 (v0.1-475): AGENTS.md is the one source of agent rules; CLAUDE.md imports it. Nothing a person wrote is
+    # dropped; an uncommitted edit to either file leaves both alone until the next Update.
+    rules = agent_rules(repo, template, facts['manifest'], runtime)
+    if rules and rules.get('writes'):
+        if set(rules['writes']) & dirty:
+            rules = dict(writes={}, report=None, skipped='AGENTS.md or CLAUDE.md has uncommitted edits, so the rules '
+                                                         'were not merged; commit them and run Update again')
+        for name, data in sorted(rules['writes'].items()):
+            current = (repo / name).read_bytes() if (repo / name).is_file() else None
+            mutate('agent-rules', name, data, [digest(current)])
     # Commit only actual transaction changes; recover a crash after Git commit without a duplicate.
     paths = sorted(set(op['path'] for op in journal['operations']) | set(facts['desired']))
     # Machine-local hooks/markers may deliberately be ignored by the adopter.
@@ -856,6 +953,9 @@ def apply_stages(repo, template, options, runtime, facts, session):
         checkpoint('complete')
     result = dict(action='upgrade', status='complete', changed=bool(changed or new), roots=facts['roots'],
                   commits=journal['commits'], preserved=facts['preserved'], backups=str(journal_path.parent / 'images'))
+    if rules and (rules.get('report') or rules.get('skipped')):
+        result['agent_rules'] = dict(rules.get('report') or {}, **({'skipped': rules['skipped']}
+                                                                   if rules.get('skipped') else {}))
     if retired_custom:
         result['retired_customized'] = retired_custom
     return result

@@ -3,6 +3,8 @@ import copy
 import fnmatch
 import json
 import re
+import shutil
+import sys
 from pathlib import PurePosixPath
 
 # Legacy ids are ORK- and six digits. A project that declares a key in KEY_FILE mints
@@ -22,6 +24,12 @@ WRITE_CAPABILITY = 'imp-layout-v1'
 # Optional per-project branch layout: {"schema": 1, "integration": "develop", "also": ["codex/*"]}.
 BRANCH_FILE = '.orkest/branches.json'
 BRANCH_KEYS = ('schema', 'integration', 'also')
+
+
+def python_name():
+    """The Python a printed command should name: a Linux container often has `python3` and no `python`."""
+    found = next((name for name in ('python', 'python3') if shutil.which(name)), None) or sys.executable or 'python3'
+    return '"' + found + '"' if ' ' in found else found  # PowerShell does not run a quoted path, so quote only a space
 
 
 def parse_branch_policy(text):
@@ -408,6 +416,8 @@ def next_action(tracker=None, facts=None, options=None):
     if options.get('one_phase') and options.get('target_phase') not in tracker['phases']:
         return answer('blocked', 'One-phase invocation requires its selected target_phase')
     for phase in tracker['phases']:
+        if phase in (facts.get('parallel_skip') or ()):
+            continue  # H-11 (GDE-26): a sibling parallel phase, driven by its own `next --phase N`
         boxes = [b for b in tracker['boxes'] if b['phase'] == phase]
         if boxes and all(b.get('adopted') for b in boxes):
             continue  # Adopted before the helper: accepted by a person, nothing left to earn here
@@ -427,6 +437,8 @@ def next_action(tracker=None, facts=None, options=None):
             if options.get('no_commit'):
                 return answer('stopped', 'No-commit preview cannot checkpoint', phase, box['id'])
             return answer('commit-box', 'Evidence exists; exact-path commit required', phase, box['id'])
+        if phase in (facts.get('boundary_deferred') or ()):
+            continue  # H-7 (GDE-26): a lean phase is verified, reviewed and logged at the goal boundary
         verification = facts.get('verification', {}).get(phase, {})
         tier = facts.get('verify_tiers', {}).get(phase, 'unit')
         counts = [verification.get(key) for key in ('passed', 'total', 'skipped')]

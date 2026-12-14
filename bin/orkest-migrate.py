@@ -11,10 +11,11 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # python -I drops the script directory
-from orkest_core import (ID, KEY_FILE, allocate_id, id_number, parse_tracker, read_key, tracker_filename, tracker_key,
+from orkest_core import (ID, KEY_FILE, allocate_id, id_number, parse_tracker, python_name, read_key, tracker_filename, tracker_key,
                          tracker_stem, tracker_suffix)
 
 
@@ -259,7 +260,7 @@ def writer_locks(root, session=None, target=None, include_own=False):
     for lock in locks:
         if lock in tracker_locks:
             try:
-                text = lock.read_text(encoding='utf-8')
+                text = read_text(lock)
             except OSError:
                 continue  # released between the listing and the read
             held = lock_target(text)
@@ -269,9 +270,9 @@ def writer_locks(root, session=None, target=None, include_own=False):
             lock = checked_path(root, lock.relative_to(root).as_posix())
             if stem and lock_tracker(lock) != stem.casefold():
                 continue
-            text = lock.read_text(encoding='utf-8')
+            text = read_text(lock)
         else:
-            text = lock.read_text(encoding='utf-8')
+            text = read_text(lock)
         owner = re.search(r'(?m)^session:\s*(\S+)', text)
         if session and owner and owner.group(1) == session:
             continue
@@ -309,7 +310,7 @@ def recover_lock(root, lock, info, reason):
                idle_minutes=int(info['idle'] / 60), lock=lock.name)
 
 
-RECOVER_HINT = 'python bin/orkest.py --repo . recover-lock --confirm-inactive'
+RECOVER_HINT = python_name() + ' bin/orkest.py --repo . recover-lock --confirm-inactive'
 
 
 def holder_text(info):
@@ -492,7 +493,7 @@ def build_plan(repo, session=None):
         upgrade = json.loads(upgrade_path.read_text(encoding='utf-8-sig'))
         projections = [registry['authoring']] + [p for h in registry['harnesses'] for p in h['roots']]
         for projection in dict.fromkeys(projections):
-            destination = projection + '/orkest/SKILL.md'
+            destination = projection + '/' + (registry.get('suite_skill') or 'orkest') + '/SKILL.md'
             if not checked_path(root, destination).is_file():
                 continue
             for retired in upgrade.get('legacy_skills', {}):
@@ -561,13 +562,31 @@ def journal_path(root):
     return Path(git(root, 'rev-parse', '--absolute-git-dir')) / 'orkest-migration.json'
 
 
+REPLACE_ATTEMPTS = 8  # Windows refuses a replace while a reader holds the target open; it clears in milliseconds
+
+
+def patiently(action):
+    """`action()`, tried again while Windows refuses it because another process is replacing or reading the file."""
+    for attempt in range(REPLACE_ATTEMPTS):
+        try:
+            return action()
+        except PermissionError:
+            if attempt == REPLACE_ATTEMPTS - 1:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
+def read_text(path):
+    return patiently(lambda: path.read_text(encoding='utf-8'))
+
+
 def atomic_write(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=str(path.parent), prefix='.orkest-', delete=False) as handle:
         temporary = Path(handle.name)
         handle.write(data)
     try:
-        os.replace(str(temporary), str(path))
+        patiently(lambda: os.replace(str(temporary), str(path)))
     finally:
         temporary.unlink(missing_ok=True)
 

@@ -49,12 +49,13 @@ def finished_line(root):
         common = common if common.is_absolute() else Path(root) / common
         if os.path.normcase(str(git_dir.resolve())) != os.path.normcase(str(common.resolve())):
             return None  # a linked worktree: cleanup is run from the main checkout
+        import orkest_core
         count = orkest_forks.finished_waiting(root)
     except (OSError, ValueError, IndexError, ImportError):
         return None
     if not count:
         return None
-    return '%d finished worktree(s) waiting: python bin/orkest.py doctor git --fix' % count
+    return '%d finished worktree(s) waiting: %s bin/orkest.py doctor git --fix' % (count, orkest_core.python_name())
 
 
 LIFECYCLE = ('status', 'plan', 'apply')
@@ -153,20 +154,19 @@ def main(argv=None):
     if result.get('conflicts'):
         context += '; preserved local conflicts: ' + ', '.join(row['path'] for row in result['conflicts'])
     if root and orkest is not None:
+        # D-90 (v0.1-475): handoff files are retired; the precompact snapshot lives in the Git directory.
         pointers = []
-        for name in ('docs/orkest/handoffs', 'docs/handoffs'):
-            try:
-                directory = orkest.migration.checked_path(Path(root), name)
-                if directory.is_dir():
-                    for item in directory.iterdir():
-                        relative = item.relative_to(Path(root)).as_posix()
-                        checked = orkest.migration.checked_path(Path(root), relative)
-                        if checked.is_file() and checked.suffix == '.md' and checked.name not in ('README.md', 'precompact-backstop.md'):
-                            pointers.append((checked.stat().st_mtime, relative))
-            except (ValueError, OSError):
-                continue
+        try:
+            directory = orkest.metadata(Path(root)) / 'precompact'
+            if directory.is_dir():
+                for item in directory.iterdir():
+                    if item.is_file() and item.suffix == '.md' and item.name != 'precompact-backstop.md':
+                        pointers.append((item.stat().st_mtime, item.as_posix()))
+        except (ValueError, OSError):
+            pointers = []
         if pointers:
-            context += '; Freshest handoff: ' + max(pointers)[1] + ' (pointer only; verify against Git when resuming)'
+            context += ('; Freshest compaction snapshot: ' + max(pointers)[1] +
+                        ' (pointer only; the tracker and Git are the record)')
         waiting = finished_line(root)
         if waiting:
             context += '; ' + waiting

@@ -12,9 +12,14 @@ Read, never write. Take what applies from:
 - `orkest.py --repo <root> --summary inspect [<id>]`: the matched tracker, preflight
   and writer-lock holder. A blocked preflight or an unmatched query is a finding to
   report, not a reason to stop.
+- `orkest.py --repo <root> status [<id>] --json` (v0.1-471): tracker, phase, boxes
+  ticked of total, the step `next` would answer and the last verify receipt, read-only
+  and without a lock. A runner reads the same object from `<git-dir>/orkest/progress.json`,
+  which the helper rewrites after each checkpoint and phase bookkeeping.
 - Git: branch, `status --short`, recent commits, and what is ahead of the upstream.
-- The open trackers' checklists, `orkest.py logbook tail`, `orkest.py gate list
-  --live`, and the newest handoffs (pointers: verify them against Git).
+- The open trackers' checklists and notes, `docs/PROJECT.md`'s generated block,
+  `orkest.py gate list --live`, and the newest compaction snapshot in
+  `<git-dir>/orkest/precompact/` (a pointer: verify it against Git).
 - Sessions, when the harness can list them: export the list to a file and run
   `orkest.py family --session-report <file>` for the tree with each session's state.
   A harness that cannot list them reports them unknown; silence never shows that a
@@ -37,8 +42,7 @@ pushed is not released or deployed.
 
 On the person's request, resolve the exact live target or recorded active target;
 ask only a real ambiguous match. Inspect branch/HEAD, session-base diff, recent
-commits, tracker cursor, logbook tail (`orkest.py logbook tail`, never a whole-file
-read) and actual pending input. Verify stale
+commits, tracker cursor and notes, and actual pending input. Verify stale
 handoffs against Git rather than treating them as authority. Write one compact
 topic-keyed `docs/orkest/handoffs/DESCRIPTION_NAME.md` containing read order,
 verbatim request, phase/next action, branch/HEAD, actual receipts, pending inputs,
@@ -52,8 +56,9 @@ worktree a cleanup may remove. Name its path on the tracker's open box or next-s
 line, and end it with the exact resume prompt. Print its path and that prompt. Do not clear/close the
 person's session, promote or edit source. Startup/compact observers may suggest
 a handoff but do not fabricate its contents or silently generate a feature run.
-During deferred layout migration use the existing legacy handoff location;
-the migrator moves it as part of its own transaction.
+A handoff is optional (D-90): the tracker's next step and Git are the record, and
+the precompact hook keeps its snapshots in `<git-dir>/orkest/precompact/`, outside
+the checkout. Existing handoff files are left alone.
 
 ## Close
 
@@ -84,24 +89,36 @@ Interactive only: an unattended run never closes, messages or archives sessions.
    before each archive and skip any session whose state changed. Never archive a
    running, pinned or KEEP session or a parent above one. Never delete a session.
 
-## Roadmap
+## Project page and roadmap
 
-`docs/ROADMAP.md` is a live document. `orkest.py roadmap` rewrites only its
+`docs/PROJECT.md` is the project's one page (D-90): "At a glance", "What this is",
+"Direction" and "Decisions in force". `orkest.py roadmap` writes to it when it
+exists or when no `docs/ROADMAP.md` exists; a project that still has only
+ROADMAP.md keeps it until a fold. `orkest.py roadmap` rewrites only the
 generated "At a glance" block, between `<!-- orkest:roadmap:begin -->` and
 `<!-- orkest:roadmap:end -->`: the dated current state, progress by board column,
-live trackers by column and boxes done against total, as Mermaid. It commits that
+live trackers by column and boxes done against total, as Mermaid, then the next
+tracker and the last promotions. It commits that
 file alone, refuses over uncommitted edits to it and in unattended runs, reports
 unbalanced markers instead of writing, and lists authored sections dated with
 `<!-- orkest:authored YYYY-MM-DD -->` that are older than 30 days. `--dry`
-returns the text; `--create` starts a missing roadmap. Promotion refreshes an
+returns the text; `--create` starts a missing PROJECT.md (or the roadmap named). Promotion refreshes an
 existing, clean roadmap in its own commit. After writing a handoff, run
 `orkest.py roadmap` in an interactive run so the board matches it. Everything
 outside the markers is authored and kept byte for byte: Final state, architecture
 now and at the finish line (diagrams people draw and date), and the milestone
 fence below.
 
+`orkest.py fold` builds PROJECT.md from CONTEXT.md and ROADMAP.md. It keeps
+hand-written sections, drops status the generated block repeats, moves superseded
+decisions verbatim to the append-only `docs/archive/decisions.md`, and leaves a
+one-line pointer in each source. It writes a draft and a summary under
+`<git-dir>/orkest/fold/` and commits nothing; `fold --apply`, interactive only,
+checks the sources did not change since the draft and commits the result. It refuses
+when PROJECT.md already exists.
+
 Only change the authored part when requested or within a previously authorized
-explicit board-maintenance step. Default product board is `docs/ROADMAP.md`; a requested
+explicit board-maintenance step. Default product board is `docs/PROJECT.md` (`docs/ROADMAP.md` before a fold); a requested
 repo-relative path must stay inside the repo. Preserve curated IDs, notes,
 dependencies, north star, decisions and live deployment data. Read live/done/
 planned/parked ORK trackers and legacy trackers, their evidence, references and
@@ -186,8 +203,8 @@ person-requested force can override a soft procedure gate with a logbook warning
 never project policy, recursion, AFK, writer or permission limits.
 
 Execute ordered steps using argument vectors/available tools; no evaluation of
-untrusted prose. Fanout is read-only unless isolated editing worktrees are
-explicitly authorized; preserve per-task results and report failures. Synthesis
+untrusted prose. Parallel workers edit only files no other worker
+owns; preserve per-task results and report failures. Synthesis
 must distinguish actual source observations and inference. A decide step emits
 exactly one fenced verdict with option ratify/defer/reject/escalate, confidence
 0..1, rationale, override_hint, execute_safe boolean and typed follow_up entries.
@@ -197,7 +214,8 @@ Execution needs execute_safe true, an allowed non-notify action, authorized scop
 and remaining budget with five-turn/three-minute reporting headroom. Otherwise
 skip execution and report why. Internal bootstrap follow-up goes through this
 skill's normal resolver/gates; in an unattended lane it cannot create peers or
-promote. ADR follow-up appends only the specified grounded decision in CONTEXT,
+promote. ADR follow-up appends only the specified grounded decision to PROJECT.md's
+"Decisions in force" (CONTEXT before a fold),
 verifies one occurrence and commits exact paths. Notifications default to console;
 external messages require the person's explicit instruction and actual tool.
 Unknown/external unsupported action types are reported, never silently dispatched.
@@ -205,8 +223,8 @@ Unknown/external unsupported action types are reported, never silently dispatche
 An explicitly requested audit checkpoint receives the scoped diff, observations
 and options using available review tools or inline review. Allow at most two
 revise cycles; escalate the third or a real missing human decision. Capture each
-action's result; partial failure remains partial, never full success. Append
-four-section logbook at the end, never insert/rewrite prior history. Runtime
+action's result; partial failure remains partial, never full success. Record the
+four-list note in the tracker at the end, never rewrite prior history. Runtime
 NDJSON records start/gates/steps/verdict/execute/finish in the local run directory;
 no-commit/dry previews do not turn results into shipped claims. Report artifacts,
 executed/skipped/failed actions, verification, budgets and remaining decisions.
@@ -223,5 +241,5 @@ executed/skipped/failed actions, verification, budgets and remaining decisions.
 | handoff, roadmap | This document's explicit operations |
 | record-procedure, run-procedure | This document's portable procedure lifecycle |
 
-This table is a historical mapping, not command aliases. `/orkest` remains the
+This table is a historical mapping, not command aliases. `/ork` is the
 only installed skill; these procedures are selected from the person's request.

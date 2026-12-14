@@ -1,7 +1,8 @@
 #!/usr/bin/env pwsh
 # bin/audit-logbook.ps1
 # Stop hook.
-# Warns to stderr if the session changed code/docs but didn't append to LOGBOOK.md.
+# Warns to stderr if the session leaves changed files uncommitted. Since D-90 (v0.1-475) git and the
+# tracker are the record: no LOGBOOK entry is asked for.
 # Always exits 0 (Stop hooks can't block; only warn).
 
 param(
@@ -42,22 +43,18 @@ try {
         exit 0
     }
 
-    $logbookTouched = $changedPaths | Where-Object {
-        $_ -match 'LOGBOOK\.md$'
-    }
-
     $otherTouched = $changedPaths | Where-Object {
-        $_ -notmatch 'LOGBOOK\.md$' -and $_ -notmatch '^\.claude/logs/' -and $_ -notmatch '\.lock$'
+        $_ -notmatch '^\.claude/logs/' -and $_ -notmatch '\.lock$'
     }
 
-    if ($otherTouched -and -not $logbookTouched) {
+    if ($otherTouched) {
         $count = ($otherTouched | Measure-Object).Count
         $sample = ($otherTouched | Select-Object -First 3) -join ', '
-        $msg = "[hook] $count file(s) changed, no LOGBOOK entry. Consider /logbook-append. Sample: $sample"
+        $msg = "[hook] $count file(s) changed and not committed; git and the tracker are the record: commit them or say why they stay. Sample: $sample"
         [Console]::Error.WriteLine($msg)
-        Write-HookLog 'warn' "no-logbook count=$count"
+        Write-HookLog 'warn' "uncommitted count=$count"
     } else {
-        Write-HookLog 'noop' "logbook-touched=$([bool]$logbookTouched) other-touched=$([bool]$otherTouched)"
+        Write-HookLog 'noop' 'only hook logs or locks changed'
     }
 
     exit 0

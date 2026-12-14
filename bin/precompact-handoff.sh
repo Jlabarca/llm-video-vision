@@ -1,23 +1,26 @@
 #!/usr/bin/env bash
 # bin/precompact-handoff.sh
 # PreCompact hook (CC-NATIVE-WINS.1 + DISCIPLINE-HARDENING.5) — POSIX twin of the .ps1.
-# (a) snapshot the transcript to a gitignored backstop AND (b) auto-author a topic-keyed
-# $handoff_root/<FEATURE>.md from on-disk state (active IMPL + phase + LOGBOOK tail + diff)
-# so the next session resumes without the operator remembering /handoff. Deterministic
-# snapshot, not an LLM-compressed artifact. ALWAYS exits 0; never blocks compaction.
+# (a) snapshot the transcript to a backstop AND (b) auto-author a topic-keyed <FEATURE>.md
+# from on-disk state (active tracker + phase + diff) so the next session resumes without the
+# operator remembering /handoff. Since D-90 (v0.1-475) both live in <git-dir>/orkest/precompact,
+# never in docs/: handoff files are retired, and the tracker plus git are the record.
+# Deterministic snapshot, not an LLM-compressed artifact. ALWAYS exits 0; never blocks compaction.
 input=$(cat 2>/dev/null)
 
 field() { printf '%s' "$input" | grep -o "\"$1\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" | head -n1 | sed 's/.*:[[:space:]]*"//;s/"$//'; }
 tp=$(field transcript_path)
 trigger=$(field trigger)
 [ -z "$trigger" ] && trigger=unknown
-cwd="$(cd "$(dirname "$0")/.." && pwd)"   # repo root, not the session cwd: a session opened in docs/ must not grow docs/docs/handoffs
+cwd="$(cd "$(dirname "$0")/.." && pwd)"   # repo root, not the session cwd
 
-record_root="docs"
-[ -d "$cwd/docs/orkest" ] && record_root="docs/orkest"
-handoff_root="$record_root/handoffs"
-logbook_path="$record_root/LOGBOOK.md"
-hd="$cwd/$handoff_root"
+git_dir=$(git -C "$cwd" rev-parse --absolute-git-dir 2>/dev/null)
+if [ -z "$git_dir" ]; then
+  echo "[precompact] context compacting ($trigger) - not a Git checkout; no snapshot written." >&2
+  exit 0
+fi
+hd="$git_dir/orkest/precompact"
+handoff_root="$hd"
 mkdir -p "$hd" 2>/dev/null
 stamp=$(date '+%Y-%m-%d %H:%M:%S')
 
@@ -62,11 +65,6 @@ done < <({ find "$cwd/docs" -maxdepth 1 -type f -name '*-IMPL.md' 2>/dev/null; f
   sort -t'|' -k1 -n -r | cut -d'|' -f2-)
 
 if [ -n "$feature" ]; then
-  log_tail=""
-  if [ -f "$cwd/$logbook_path" ]; then
-    start=$(grep -n '^## ' "$cwd/$logbook_path" | head -n1 | cut -d: -f1)
-    [ -n "$start" ] && log_tail=$(sed -n "${start},$((start + 14))p" "$cwd/$logbook_path")
-  fi
   git_stat=$(cd "$cwd" && git diff --stat HEAD 2>/dev/null)
 
   cat > "$hd/$feature.md" 2>/dev/null <<EOF
@@ -77,16 +75,13 @@ if [ -n "$feature" ]; then
 > /handoff for a richer resume. Overwritten on each compaction (topic-keyed).
 
 ## Read first
-1. $impl_path — the active tracker
-2. $logbook_path — latest entry (excerpt below)
-3. docs/CONTEXT.md — living state
+1. $impl_path — the active tracker (its notes are the run's record)
+2. docs/PROJECT.md — the project doc (docs/CONTEXT.md before the fold)
+3. \`git log\` — what the run committed
 
 ## You are here
 - Active phase: **$active_phase**
-- IMPL: $impl_path
-
-## Latest LOGBOOK entry
-$log_tail
+- Tracker: $impl_path
 
 ## Uncommitted work (git diff --stat HEAD)
 \`\`\`
@@ -96,8 +91,8 @@ $git_stat
 $live_md
 
 ## Resume prompt
-Continue $feature from the first unchecked box ($active_phase). Read the IMPL + the
-LOGBOOK excerpt above, verify the uncommitted diff, then proceed. If gates are listed
+Continue $feature from the first unchecked box ($active_phase). Read the tracker and
+its latest notes, verify the uncommitted diff, then proceed. If gates are listed
 above, wait for them instead of relaunching their commands.
 EOF
   echo "[precompact] context compacting ($trigger) - auto-authored $handoff_root/$feature.md + backstop. Next session resumes from $active_phase." >&2

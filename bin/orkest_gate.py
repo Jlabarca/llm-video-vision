@@ -9,13 +9,19 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
 
 BIN = Path(__file__).resolve().parent
+sys.path.insert(0, str(BIN))  # python -I and PYTHONSAFEPATH drop the script directory
+from orkest_core import python_name  # noqa: E402
+
 HEARTBEAT_S = 5
 LOST_AFTER_S = 15
 DEFAULT_DEADLINE_S = 1800
@@ -274,7 +280,7 @@ def spawn_latency():
 
 def build_verdict(repo, rundir, meta, runtime, code, outcome_hint=None, started_at=None):
     text = read_log(rundir)
-    counts = runtime.test_counts(text)
+    counts = runtime.chain_counts(meta.get('argv'), text)
     head_end = head_of(repo)
     flags = outcome_hint or {}
     session = meta.get('session')
@@ -318,7 +324,8 @@ def build_verdict(repo, rundir, meta, runtime, code, outcome_hint=None, started_
         log_sha256=log_digest(rundir), log_tail='\n'.join(text.splitlines()[-40:]), host=meta.get('host'),
         detached=meta.get('detached'), supersedes=meta.get('supersedes'), superseded_by=None, spawn_latency_s=latency,
         queue=meta.get('queue'), queued_s=meta.get('queued_s'), queue_takeover=meta.get('queue_takeover'),
-        started_child=meta.get('started_child'))
+        started_child=meta.get('started_child'), fresh=bool(meta.get('fresh')), fresh_head=meta.get('fresh_head'),
+        fresh_removed=meta.get('fresh_removed'))
 
 
 def reconcile(repo, rundir, runtime):
@@ -336,6 +343,7 @@ def reconcile(repo, rundir, runtime):
     alive = pid_alive(meta.get('supervisor_pid'), meta.get('supervisor_start'))
     if (not alive and age > LOST_AFTER_S) or age > meta.get('deadline_s', DEFAULT_DEADLINE_S) + 300:
         kill_tree(meta.get('child_pid'), meta.get('child_start'))
+        meta = remove_fresh_dir(meta)
         write_verdict(rundir, build_verdict(repo, rundir, meta, runtime, -1, dict(lost=True)))
         release_active(rundir.parent, meta)
         for slot in slot_paths():
@@ -473,6 +481,73 @@ def release_slot(slot, gate_id):
             pass
 
 
+class FreshCloneError(ValueError):
+    """A fresh clone that could not be made; `removed` says whether its temporary folder is gone again."""
+    def __init__(self, message, removed):
+        ValueError.__init__(self, message)
+        self.removed = removed
+
+
+def fresh_folder():
+    """A new, empty folder for a fresh clone, under the system temp directory."""
+    return Path(tempfile.mkdtemp(prefix='orkest-fresh-')).resolve()
+
+
+def fresh_clone(repo, head, base=None):
+    """H-3 (GDE-23): a plain `git clone` of the checkout at `head`, in a new folder outside it (never a worktree).
+
+    `base` is the empty folder to clone into (one from `fresh_folder()` when omitted). Returns (folder to remove
+    afterwards, clone path). Raises FreshCloneError, its folder already removed, when the folder would sit inside
+    the checkout or Git cannot clone or check out `head`."""
+    base = Path(base).resolve() if base else fresh_folder()
+    root = Path(repo).resolve()
+    if base == root or root in base.parents:
+        raise FreshCloneError('fresh-clone-refused: the temporary folder %s is inside the checkout' % base,
+                              remove_tree(base))
+    clone = base / (root.name or 'clone')
+    for argv in (['git', 'clone', '--quiet', '--no-checkout', str(root), str(clone)],
+                 ['git', '-C', str(clone), 'checkout', '--quiet', '--detach', head]):
+        try:
+            done = subprocess.run(argv, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=600)
+            why = (done.stderr or done.stdout).strip() if done.returncode else None
+        except (OSError, subprocess.SubprocessError) as error:
+            why = str(error)
+        if why is not None:
+            raise FreshCloneError('fresh-clone-failed: %s' % (why or 'git exited non-zero')[:160], remove_tree(base))
+    return base, clone
+
+
+def remove_fresh_dir(meta):
+    """A fresh gate whose supervisor was killed or lost: remove the clone it named; the verdict says whether."""
+    if meta.get('fresh_dir') and 'fresh_removed' not in meta:
+        return dict(meta, fresh_removed=remove_tree(meta['fresh_dir']))
+    return meta
+
+
+def remove_tree(path):
+    """Remove a fresh clone. Git's read-only object files are made writable first; Python 3.8+ `rmtree` removes a
+    junction as a link and never empties its target. A folder still busy after a few tries is reported, not raised."""
+    def writable(function, name, *_):
+        try:
+            os.chmod(name, stat.S_IWRITE)
+            function(name)
+        except OSError:
+            pass
+    for _ in range(5):
+        if not Path(path).exists():
+            return True
+        try:
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(str(path), onexc=writable)
+            else:
+                shutil.rmtree(str(path), onerror=writable)
+        except OSError:
+            pass
+        if Path(path).exists():
+            time.sleep(1)  # Windows frees a finished child's handles a moment later
+    return not Path(path).exists()
+
+
 def supervise(rundir, runtime):
     """Run the child, keep the heartbeat, enforce deadlines and always leave a verdict behind."""
     meta = load(rundir / 'run.json')
@@ -494,11 +569,42 @@ def supervise(rundir, runtime):
         kwargs['start_new_session'] = True
     flags = {}
     code = -1
+    workdir, fresh_base = repo, None
+    if meta.get('fresh'):
+        # The folder is named in run.json before Git fills it, so a cancel or a lost-supervisor verdict removes it.
+        meta = dict(meta, fresh_dir=str(fresh_folder()))
+        write_json(rundir / 'run.json', meta)
+        try:
+            fresh_base, workdir = fresh_clone(repo, meta['head_at_start'], meta['fresh_dir'])
+            meta = dict(meta, fresh_head=meta['head_at_start'])
+            log.write(('orkest gate --fresh: %s cloned into %s\n' % (meta['head_at_start'], workdir)).encode('utf-8'))
+            log.flush()
+        except FreshCloneError as error:
+            log.close()
+            meta = dict(meta, fresh_removed=error.removed)
+            write_verdict(rundir, build_verdict(repo, rundir, meta, runtime, 127, dict(spawn_error=str(error)[:200])))
+            release_active(rundir.parent, meta)
+            release_slot(slot, meta['id'])
+            return 127
+    # GDE-32: commands joined by a `&&` argument run in order, each without a shell; the first failure ends the gate.
+    chain, place = runtime.split_chain(meta['argv']), [workdir]
+
+    def launch():
+        words = chain.pop(0)
+        while words[0] == 'cd' and len(words) == 2 and chain:
+            place[0] = place[0] / words[1]
+            words = chain.pop(0)
+        if chain or place[0] != workdir or runtime.CHAIN in meta['argv']:
+            log.write(('orkest gate runs: %s\n' % runtime.quoted(words)).encode('utf-8'))
+            log.flush()
+        return subprocess.Popen(runtime.direct_argv(words), cwd=str(place[0]), stdin=subprocess.DEVNULL, stdout=log,
+                                stderr=subprocess.STDOUT, **kwargs)
     try:
-        child = subprocess.Popen(meta['argv'], cwd=str(repo), stdin=subprocess.DEVNULL, stdout=log,
-                                 stderr=subprocess.STDOUT, **kwargs)
+        child = launch()
     except OSError as error:
         log.close()
+        if fresh_base:
+            meta = dict(meta, fresh_removed=remove_tree(fresh_base))
         write_verdict(rundir, build_verdict(repo, rundir, meta, runtime, 127, dict(spawn_error=str(error)[:200])))
         release_active(rundir.parent, meta)
         release_slot(slot, meta['id'])
@@ -511,7 +617,19 @@ def supervise(rundir, runtime):
         write_json(rundir / 'run.json', meta)
         while True:
             code = child.poll()
+            if code == 0 and chain and not (rundir / 'cancel').exists():
+                try:
+                    child = launch()
+                except OSError as error:
+                    log.write(('orkest gate: %s\n' % error).encode('utf-8'))
+                    code = 127
+                    break
+                meta = dict(meta, child_pid=child.pid, child_start=proc_start(child.pid))
+                write_json(rundir / 'run.json', meta)
+                continue
             if code is not None:
+                if code == 0 and chain:  # cancelled between two commands: the rest never ran
+                    flags['killed'] = True
                 break
             tick = time.time()
             if tick - last_beat >= HEARTBEAT_S:
@@ -543,6 +661,8 @@ def supervise(rundir, runtime):
             except subprocess.TimeoutExpired:
                 code = -1
         log.close()
+        if fresh_base:
+            meta = dict(meta, fresh_removed=remove_tree(fresh_base))
         try:
             verdict = build_verdict(repo, rundir, meta, runtime, code if code is not None else -1, flags)
         except Exception as error:  # a verdict is always written, even if building the full one fails
@@ -578,11 +698,11 @@ def resolve(root, ident):
 def row(repo, rundir, runtime):
     meta = load(rundir / 'run.json') or {}
     verdict = reconcile(repo, rundir, runtime)
-    command = 'python -X utf8 %s --repo %s gate wait %s' % (Path(BIN / 'orkest.py').as_posix(),
+    command = python_name() + ' -X utf8 %s --repo %s gate wait %s' % (Path(BIN / 'orkest.py').as_posix(),
                                                               Path(repo).as_posix(), rundir.name)
     entry = dict(id=rundir.name, name=meta.get('name'), state='final' if verdict else 'running',
                  started=meta.get('started'), session=meta.get('session'), deadline_s=meta.get('deadline_s'),
-                 phase=meta.get('phase'),
+                 phase=meta.get('phase'), fresh=bool(meta.get('fresh')),
                  tier=meta.get('tier'), log=str(rundir / 'output.log'), acknowledged=(rundir / 'ack').exists())
     if verdict:
         entry.update(outcome=verdict['outcome'], qualifying=verdict['qualifying'], counts=verdict['counts'],
@@ -607,7 +727,8 @@ def listing(repo, runtime, live_only=False):
 def live_summary(repo, runtime):
     """Compact facts for startup, `next` and the compaction handoff: live gates and unacknowledged verdicts."""
     try:
-        return [dict((k, r[k]) for k in ('id', 'name', 'state', 'phase', 'outcome', 'next_command', 'verdict') if k in r)
+        return [dict((k, r[k]) for k in ('id', 'name', 'state', 'phase', 'fresh', 'outcome', 'next_command', 'verdict')
+                     if k in r)
                 for r in listing(repo, runtime, live_only=True)]
     except (OSError, ValueError):
         return []
@@ -642,6 +763,8 @@ def run(repo, options, runtime):
     argv = list(options.get('gate_command') or [])
     if not argv or any(not isinstance(a, str) or not a for a in argv):
         raise ValueError('gate run needs a command after --')
+    if not all(runtime.split_chain(argv)):
+        raise ValueError("gate run: a '&&' argument needs a command on both sides")
     name = options.get('name') or re.sub(r'[^a-z0-9-]+', '-', Path(argv[0]).stem.lower()).strip('-')[:40] or 'gate'
     if not NAME.fullmatch(name):
         raise ValueError('Gate name must be lowercase letters, digits and dashes')
@@ -654,6 +777,8 @@ def run(repo, options, runtime):
             if requires:
                 import orkest_prep
                 orkest_prep.refuse_unless_ready(repo, requires)
+    if options.get('fresh') and phases:
+        runtime.refuse_useless_gate(repo, phases, argv, runtime.session_id(options))
     single = phases[0] if len(phases) == 1 else None
     root = gates_root(repo, runtime)
     root.mkdir(parents=True, exist_ok=True)
@@ -700,6 +825,7 @@ def run(repo, options, runtime):
         strict=bool(options.get('strict')), skip_budget=int(options.get('skip_budget') or 0),
         deadline_s=int(options.get('deadline_s') or DEFAULT_DEADLINE_S), idle_s=int(options.get('idle_s') or 0),
         budget_s=options.get('budget_s'), started=now(), supersedes=supersedes, no_queue=bool(options.get('no_queue')),
+        fresh=bool(options.get('fresh')),
         host=os.environ.get('COMPUTERNAME') or os.environ.get('HOSTNAME') or '', supervisor_pid=None, child_pid=None,
         spawn_latency_s=None if options.get('dry') else spawn_latency())
     if options.get('dry'):
@@ -711,7 +837,7 @@ def run(repo, options, runtime):
     process, detached = start_supervisor(rundir, repo, meta)
     meta = dict(meta, supervisor_pid=process.pid, supervisor_start=proc_start(process.pid), detached=detached)
     write_json(rundir / 'run.json', meta)
-    return wait(repo, gate_id, options.get('max_wait', DEFAULT_WAIT_S), runtime)
+    return wait(repo, gate_id, options.get('max_wait'), runtime, options)
 
 
 def phase_requires(repo, phase, runtime):
@@ -744,7 +870,16 @@ def supersede(repo, rundir, runtime):
     cancel(repo, rundir.name, runtime, wait_s=10)
 
 
-def wait(repo, ident, max_s, runtime):
+def wait(repo, ident, max_s, runtime, options):
+    """Block for the verdict, or answer `gate-running` after `max_s`. An unattended run comes back before its tool's own
+    limit ends the call, and is told to call again and not to wait in the background (GDE-32)."""
+    try:
+        headless = ((runtime.active_state(repo, runtime.session_id(options)).get('options') or {}).get('lane') or
+                    runtime.lane(options)) == 'unattended'
+    except (ValueError, OSError):
+        headless = False
+    if max_s is None:
+        max_s = runtime.unattended_wait() if headless else DEFAULT_WAIT_S
     root = gates_root(repo, runtime)
     rundir = resolve(root, ident)
     deadline = time.time() + max(0, float(max_s))
@@ -754,14 +889,14 @@ def wait(repo, ident, max_s, runtime):
             return dict(action='gate-verdict', **gate_view(rundir, verdict))
         if time.time() >= deadline:
             entry = row(repo, rundir, runtime)
-            return dict(action='gate-running', **entry)
+            return dict(action='gate-running', **entry, **(dict(waiting=runtime.WAITING) if headless else {}))
         time.sleep(0.25)
 
 
 def gate_view(rundir, verdict):
     keys = ('id', 'name', 'outcome', 'qualifying', 'exit_code', 'counts', 'reasons', 'duration_s', 'budget_s',
             'over_budget', 'tier', 'head_at_start', 'head_at_end', 'strict', 'skip_budget', 'log_tail', 'detached',
-            'spawn_latency_s')
+            'spawn_latency_s', 'fresh')
     view = {k: verdict.get(k) for k in keys}
     view['verdict'] = str(rundir / 'verdict.json')
     view['log'] = str(rundir / 'output.log')
@@ -784,6 +919,7 @@ def cancel(repo, ident, runtime, wait_s=10):
     meta = load(rundir / 'run.json') or {}
     kill_tree(meta.get('child_pid'), meta.get('child_start'))
     kill_tree(meta.get('supervisor_pid'), meta.get('supervisor_start'))
+    meta = remove_fresh_dir(meta)
     write_verdict(rundir, build_verdict(repo, rundir, meta, runtime, -1, dict(killed=True)))
     release_active(root, meta)
     for slot in slot_paths():
@@ -827,7 +963,7 @@ def handoff_markdown(repo, runtime):
     if fields:
         lines.append('- Run lock: session %s, target %s, host %s, heartbeat %s' % (
             fields.get('session', '?'), fields.get('target', '?'), fields.get('host', '?'), fields.get('heartbeat', '?')))
-    base = 'python -X utf8 %s --repo %s' % (Path(BIN / 'orkest.py').as_posix(), Path(repo).as_posix())
+    base = python_name() + ' -X utf8 %s --repo %s' % (Path(BIN / 'orkest.py').as_posix(), Path(repo).as_posix())
     for entry in listing(repo, runtime, live_only=True):
         if entry['state'] == 'running':
             lines.append('- gate %s (%s) RUNNING since %s, deadline %ss, log %s' % (
@@ -860,8 +996,7 @@ def command(repo, options, runtime):
         if not rest:
             raise ValueError('gate wait needs an id or name')
         with runtime.LockRefresher(repo, runtime.session_id(options)):  # a blocked owner is still a live owner
-            return wait(repo, rest[0], options.get('max_s') if options.get('max_s') is not None else DEFAULT_WAIT_S,
-                        runtime)
+            return wait(repo, rest[0], options.get('max_s'), runtime, options)
     if sub == 'cancel':
         if not rest:
             raise ValueError('gate cancel needs an id or name')

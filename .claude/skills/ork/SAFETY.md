@@ -9,12 +9,12 @@ on this mapping existing. Keep the startup bridge until native cutover works.
 | tdd-test-gate | Retained hook; actual run verification remains inline too |
 | statusline | Retained dual-read status while layout migration defers |
 | state-prime | Inline prior-art sweep before design/negative claims; no prompt injection required |
-| precompact-handoff | Explicit compact handoff operation; no fabricated automatic handoff |
+| precompact-handoff | Snapshot in `<git-dir>/orkest/precompact/`, never committed; no fabricated automatic handoff |
 | check-impl-phase | Resolver/plan gate, same-commit evidence, complete tracker structure/byte checks, writer/arming preflight |
 | tdd-require-red | Optional required-red receipt gate in per-box verification; disabling the old hook never waives project requirements |
 | declare-session-state | Runtime checkpoints/explicit owned exit state; do not invent native session-idle signals |
 | init-guard | Resolver/version/installed prerequisite preflight before writes |
-| audit-logbook | Phase logbook requirement with append-only validation and exact docs checkpoint |
+| audit-logbook | Warns about uncommitted files; tracker notes and Git are the record (D-90) |
 | session-reload-skills | Minimal native startup reconciliation/discovery bridge; Claude-only reload fields remain conditional |
 | branch-reaper | Doctor report and strictly proven branch-d safe repair; class C report only |
 | ghostdev-hooks adapter | Renamed adapter retains every-file apply_patch normalization and native output translation |

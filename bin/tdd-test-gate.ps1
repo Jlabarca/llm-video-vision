@@ -52,7 +52,7 @@ if (-not $target) { Write-HookLog 'noop' 'no target path'; exit 0 }
 $norm = ($target -replace '\\', '/')
 if ((($norm -ceq 'docs/LOGBOOK.md') -or $norm.EndsWith('/docs/LOGBOOK.md', [System.StringComparison]::Ordinal)) -and
     (Test-Path (Join-Path $RepoRoot 'docs/orkest/.layout'))) {
-    [Console]::Error.WriteLine("[tdd-gate] $target - docs/LOGBOOK.md was retired by the Orkest layout; append entries to docs/orkest/LOGBOOK.md instead. [warn]")
+    [Console]::Error.WriteLine("[tdd-gate] $target - docs/LOGBOOK.md was retired by the Orkest layout; the tracker notes and git are the record (D-90). [warn]")
     Write-HookLog 'warn' "legacy logbook write: $target"; exit 1
 }
 

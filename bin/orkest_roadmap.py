@@ -1,4 +1,7 @@
-"""Live roadmap (v0.1-468): the generated "At a glance" block of `docs/ROADMAP.md`, computed from the trackers.
+"""Live roadmap (v0.1-468): the generated "At a glance" block of the project doc, computed from the trackers.
+
+Since v0.1-475 (D-90) the block lives in `docs/PROJECT.md`; a project that has not folded yet keeps it in
+`docs/ROADMAP.md`. It also names what is next (queued trackers) and the last promotions.
 
 The block sits between two markers. Everything outside them is authored (Final state, architecture diagrams, the
 milestone fence) and is kept byte for byte; an authored section dated with `<!-- orkest:authored YYYY-MM-DD -->`
@@ -15,7 +18,17 @@ BEGIN = '<!-- orkest:roadmap:begin -->'
 END = '<!-- orkest:roadmap:end -->'
 AUTHORED = re.compile(r'<!--\s*orkest:authored\s+(\d{4}-\d{2}-\d{2})\s*-->')
 STALE_DAYS = 30
-DEFAULT_PATH = 'docs/ROADMAP.md'
+PROJECT_PATH = 'docs/PROJECT.md'
+LEGACY_PATH = 'docs/ROADMAP.md'
+DEFAULT_PATH = LEGACY_PATH  # kept for callers of v0.1-468; `default_path` picks the project doc first
+RECENT_LIMIT = 5
+
+
+def default_path(repo):
+    """The project doc when it exists, else an existing ROADMAP.md, else the project doc (for --create)."""
+    if (repo / PROJECT_PATH).is_file() or not (repo / LEGACY_PATH).is_file():
+        return PROJECT_PATH
+    return LEGACY_PATH
 CHART_LIMIT = 12
 COLUMN_ORDER = ('backlog', 'queued', 'running', 'blocked', 'done')
 
@@ -44,9 +57,11 @@ def facts(trackers, column_of):
                                        r[0].get('id') or r[0]['path']))
 
 
-def render(trackers, column_of, today):
-    """The generated block, markers included."""
+def render(trackers, column_of, today, dated=None):
+    """The generated block, markers included. `dated` maps a tracker path to its last Updated date (for the last
+    promotions); without it the promoted trackers are listed by id."""
     rows = facts(trackers, column_of)
+    dated = dated or {}
     live = [r for r in rows if r[1] != 'done']
     counts = {column: sum(1 for r in rows if r[1] == column) for column in COLUMN_ORDER}
     done_boxes = sum(r[3] for r in live)
@@ -62,6 +77,16 @@ def render(trackers, column_of, today):
     blocked = [r for r in live if r[1] == 'blocked']
     if blocked:
         lines += ['', 'Blocked: ' + '; '.join('%s (%s)' % (name(r), r[2]) for r in blocked) + '.']
+    queued = [r for r in live if r[1] == 'queued']
+    lines += ['', 'Next: ' + ('; '.join(name(r) for r in queued[:RECENT_LIMIT]) +
+                              (' and %d more' % (len(queued) - RECENT_LIMIT) if len(queued) > RECENT_LIMIT else '')
+                              if queued else 'nothing queued') + '.']
+    done = sorted((r for r in rows if r[1] == 'done'), key=lambda r: (dated.get(r[0]['path']) or '',
+                                                                      r[0].get('id') or r[0]['path']), reverse=True)
+    if done:
+        lines += ['', 'Last promotions: ' + '; '.join(
+            name(r) + (' (%s)' % dated[r[0]['path']] if dated.get(r[0]['path']) else '')
+            for r in done[:RECENT_LIMIT]) + '.']
     if rows:
         lines += ['', '```mermaid', 'pie showData title Trackers by column']
         lines += ['    "%s" : %d' % (column, counts[column]) for column in COLUMN_ORDER if counts[column]]
@@ -139,15 +164,37 @@ def skeleton(title):
             % (title, '%BLOCK%', datetime.date.today().isoformat()))
 
 
-def refresh(repo, trackers, column_of, path=DEFAULT_PATH, today=None, create=False, project='Project'):
-    """{path, changed, text, problem, stale} for the roadmap at `path`; writes nothing (the caller commits)."""
+def updated_dates(repo, trackers):
+    """{path: YYYY-MM-DD} from each tracker's `> Updated:` line, for the last promotions."""
+    dates = {}
+    for tracker in trackers:
+        try:
+            head = (repo / tracker['path']).read_text(encoding='utf-8')[:4000]
+        except (OSError, UnicodeDecodeError):
+            continue
+        match = re.search(r'(?m)^> Updated:\s*(\d{4}-\d{2}-\d{2})', head)
+        if match:
+            dates[tracker['path']] = match.group(1)
+    return dates
+
+
+def refresh(repo, trackers, column_of, path=None, today=None, create=False, project='Project'):
+    """{path, changed, text, problem, stale} for the project doc at `path` (default: `default_path`); writes nothing
+    (the caller commits). `--create` writes the four-section project doc, or the old roadmap skeleton for a
+    ROADMAP.md path."""
     today = today or datetime.date.today()
-    block = render(trackers, column_of, today)
+    path = path or default_path(repo)
+    block = render(trackers, column_of, today, updated_dates(repo, trackers))
     target = repo / path
     if not target.is_file():
         if not create:
-            return dict(path=path, changed=False, text=None, problem='No roadmap at ' + path, stale=[])
-        text = skeleton(project).replace('%BLOCK%\n', block + '\n')
+            return dict(path=path, changed=False, text=None, stale=[],
+                        problem=('No roadmap at ' if path == LEGACY_PATH else 'No project doc at ') + path)
+        if path == LEGACY_PATH:
+            text = skeleton(project).replace('%BLOCK%\n', block + '\n')
+        else:
+            import orkest_project
+            text = orkest_project.skeleton(project, block)
         return dict(path=path, changed=True, text=text, problem=None, stale=[])
     old = target.read_bytes().decode('utf-8')
     new, problem = splice(old, block)

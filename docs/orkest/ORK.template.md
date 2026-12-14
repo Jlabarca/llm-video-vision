@@ -39,9 +39,9 @@ Replace with named observable behaviors and actual verification commands.
 
 ## Implementation Status
 
-| Phase | State | Model | Effort | Description |
+| Phase | State | Tier | Effort | Description |
 |---|---|---|---|---|
-| ORK-PENDING.1 | [ ] not started | Sonnet | high | Replace with the smallest testable slice |
+| ORK-PENDING.1 | [ ] not started | med | high | Replace with the smallest testable slice |
 
 ## Checklist
 

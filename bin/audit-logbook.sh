@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # bin/audit-logbook.sh
 # Stop hook.
-# Warns to stderr if the session changed code/docs but didn't append to LOGBOOK.md.
+# Warns to stderr if the session leaves changed files uncommitted. Since D-90 (v0.1-475) git and the
+# tracker are the record: no LOGBOOK entry is asked for.
 # Always exits 0 (Stop hooks can't block; only warn).
 
 set -e
@@ -35,18 +36,15 @@ if [ -z "$CHANGED_PATHS" ]; then
     exit 0
 fi
 
-LOGBOOK_TOUCHED=$(echo "$CHANGED_PATHS" | grep -E 'LOGBOOK\.md$' || true)
-OTHER_TOUCHED=$(echo "$CHANGED_PATHS" | grep -vE 'LOGBOOK\.md$|^\.claude/logs/|\.lock$' || true)
+OTHER_TOUCHED=$(echo "$CHANGED_PATHS" | grep -vE '^\.claude/logs/|\.lock$' || true)
 
-if [ -n "$OTHER_TOUCHED" ] && [ -z "$LOGBOOK_TOUCHED" ]; then
+if [ -n "$OTHER_TOUCHED" ]; then
     COUNT=$(echo "$OTHER_TOUCHED" | wc -l | tr -d ' ')
     SAMPLE=$(echo "$OTHER_TOUCHED" | head -n 3 | tr '\n' ', ' | sed 's/, $//')
-    echo "[hook] $COUNT file(s) changed, no LOGBOOK entry. Consider /logbook-append. Sample: $SAMPLE" >&2
-    log_hook warn "no-logbook count=$COUNT"
+    echo "[hook] $COUNT file(s) changed and not committed; git and the tracker are the record: commit them or say why they stay. Sample: $SAMPLE" >&2
+    log_hook warn "uncommitted count=$COUNT"
 else
-    LB_FLAG=$([ -n "$LOGBOOK_TOUCHED" ] && echo true || echo false)
-    OT_FLAG=$([ -n "$OTHER_TOUCHED" ] && echo true || echo false)
-    log_hook noop "logbook-touched=$LB_FLAG other-touched=$OT_FLAG"
+    log_hook noop "only hook logs or locks changed"
 fi
 
 exit 0
