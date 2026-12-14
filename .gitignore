@@ -28,3 +28,6 @@ test-results/
 # os
 .DS_Store
 Thumbs.db
+
+# Raw transcript copies from the harness (precompact hook): never commit.
+precompact-backstop.*
