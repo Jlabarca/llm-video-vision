@@ -1,8 +1,8 @@
 #!/usr/bin/env pwsh
 # bin/tdd-test-gate.ps1
 # PreToolUse hook (Edit|Write matcher) — TDD back-pressure (Pocock /tdd).
-# Warns/blocks a Write|Edit to an IMPLEMENTATION file when no new test symbol was
-# added in the session diff. Warn-mode by default; block on ORKEST_HOOK_BLOCK=1
+# Warns/blocks implementation edits when the session diff has no test edit.
+# Warn-mode by default; block on ORKEST_HOOK_BLOCK=1.
 # Exit: 0 allow, 1 warn (stderr, tool proceeds), 2 block (tool refused).
 # Contract: bin/fixtures/tdd-gate/README.md. Policy: docs/research/hooks-policy.md.
 
@@ -59,10 +59,8 @@ if ((($norm -ceq 'docs/LOGBOOK.md') -or $norm.EndsWith('/docs/LOGBOOK.md', [Syst
 # 2. Impl-path classification: code ext AND not a test path.
 $ext = ([System.IO.Path]::GetExtension($norm)).ToLower()
 $codeExts = @('.cs', '.ts', '.tsx', '.js', '.jsx', '.py')
-$isTestPath = ($norm -match '(?i)(^|/)(tests?|__tests__)/') -or `
-              ($norm -match '(?i)\.(test|spec)\.') -or `
-              ($norm -match '(?i)(^|/)test_') -or `
-              ($norm -match '(?i)_test\.')
+$testPath = '(?i)(^|/)(tests?|__tests__)/|\.(test|spec)\.|(^|/)test_|_test\.'
+$isTestPath = $norm -match $testPath
 if (($codeExts -notcontains $ext) -or $isTestPath) {
     Write-HookLog 'noop' "non-impl: $target"; exit 0
 }
@@ -95,10 +93,15 @@ if ($env:ORKEST_TDD_DIFF_FILE -and (Test-Path $env:ORKEST_TDD_DIFF_FILE)) {
 else {
     $base = $env:ORKEST_TDD_BASE_REF; if (-not $base) { $base = 'HEAD' }
     try {
-        Push-Location $RepoRoot
-        $diff = ((& git diff $base 2>$null) -join "`n") + "`n" + ((& git diff --cached 2>$null) -join "`n")
+        $path = if ([IO.Path]::IsPathRooted($norm)) { $norm } else { Join-Path $RepoRoot $norm }
+        $dir = Split-Path -Parent $path
+        while ($dir -and -not (Test-Path -LiteralPath $dir -PathType Container)) { $dir = Split-Path -Parent $dir }
+        if (-not $dir) { $dir = $RepoRoot }
+        & git -C $dir rev-parse --verify --quiet "$base^{commit}" 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { $base = 'HEAD' }
+        $diff = (& git -C $dir diff --no-color --no-ext-diff --no-textconv $base -- 2>$null) -join "`n"
     }
-    catch { } finally { Pop-Location }
+    catch { }
 }
 # A multi-file engine patch (Codex apply_patch) that adds the test alongside the code
 # satisfies test-first: bin/ghostdev-hooks.py hands its added lines over here.
@@ -106,15 +109,29 @@ if ($env:ORKEST_TDD_PENDING_DIFF -and (Test-Path $env:ORKEST_TDD_PENDING_DIFF)) 
     $diff = $diff + "`n" + (Get-Content $env:ORKEST_TDD_PENDING_DIFF -Raw)
 }
 
-# 5. New test symbol on an added (+) line?
-$testSym = '(\bit\(|\bdescribe\(|\btest\(|\[Test\]|\[Fact\]|\bdef test_)'
+# 5. Accept added or replaced code in a test file. Old headerless pending diff
+# payloads can still supply a test declaration. Neither form proves a red run.
+$testSym = '^\+\s*(?:(?:it|describe|test)\s*\(|\[(?:Test|Fact)\]|def test_)'
 $hasTest = $false
+$fileKnown = $false
+$inHunk = $false
+$testFile = $false
 foreach ($ln in ($diff -split "`n")) {
-    if ($ln.StartsWith('+') -and -not $ln.StartsWith('+++')) {
-        if ($ln -match $testSym) { $hasTest = $true; break }
+    if ($ln.StartsWith('diff --git ') -or $ln -match '^--- (a/|/dev/null)') {
+        $fileKnown = $true; $inHunk = $false; $testFile = $false
+    } elseif (-not $inHunk -and $ln.StartsWith('+++ ')) {
+        $fileKnown = $true
+        $path = ($ln.Substring(4) -split "`t", 2)[0].Trim().Trim('"')
+        $testFile = ($path -match $testPath) -and ($codeExts -contains [IO.Path]::GetExtension($path))
+    } elseif ($ln.StartsWith('@@')) {
+        $inHunk = $true
+    } elseif (($inHunk -and $testFile -and $ln -match '^\+\s*(?!\s|//|#|/\*|\*)[^\r\n]*\w') -or
+              (-not $fileKnown -and $ln -match $testSym)) {
+        $hasTest = $true
+        break
     }
 }
-if ($hasTest) { Write-HookLog 'allow' "$target (test symbol present)"; exit 0 }
+if ($hasTest) { Write-HookLog 'allow' "$target (test edit present)"; exit 0 }
 
 # 6. Violation — warn (1) or block (2).
 #    Explicit env / block-mode blocks immediately. Otherwise, graduated enforcement
@@ -132,7 +149,7 @@ if (($env:ORKEST_GRADUATED -eq '1') -and -not $explicitBlock) {
     if ($n -ge 2) { $repeat = $true }
 }
 $shouldBlock = $explicitBlock -or $repeat
-$base = "[tdd-gate] $target - no new test symbol in the session diff. Test-first not satisfied: add a failing test (Red), then the implementation (Green)."
+$base = "[tdd-gate] $target - no test edit found in the session diff. Add or update a failing test (Red), then run it after the implementation (Green)."
 if ($shouldBlock) {
     $why = if ($repeat -and -not $explicitBlock) { ' [BLOCK: repeat violation this session]' } else { ' [BLOCK]' }
     [Console]::Error.WriteLine("$base$why")

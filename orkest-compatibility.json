@@ -11,8 +11,8 @@
     "bin/state-prime.sh": "9b2c5330a300971c7392c1b3a7b90c17c623465bcb97e5ad595906b9262fa68c",
     "bin/check-impl-phase.ps1": "1980abe7019fd5d0555b2c717cdd23257cf57ad5305547e5854df0482d9826c2",
     "bin/check-impl-phase.sh": "3acc9a55bd292d7e52b0fbeeb5d0f722459bc2f7a8255095af215913af2f29a6",
-    "bin/tdd-test-gate.ps1": "8afff157c42bbdae108bba557b005446b28c27c395c4f3c780e106e9540a7341",
-    "bin/tdd-test-gate.sh": "c6808d614c630c28f62d1331b737624fee3155d66ad258880fa91be966e224a1",
+    "bin/tdd-test-gate.ps1": "d24b8c14031d9de8bafa6cd47e188346148dd4f7ca8c8f9cc510b737466fbf62",
+    "bin/tdd-test-gate.sh": "36b7ca40aaf6a9b9b1e74ab475aa1b90bfce4c0a932f35cb2d8bde432235ec64",
     "bin/precompact-handoff.ps1": "e6757a809a75c3f24b8c6481d93dd4cd32159d31cac7d3d61da5ac9b0336bf8f",
     "bin/precompact-handoff.sh": "aee742babf6a72a7fd31f349c37e5a907171a3bcea19846da0cfc0ad3ff9271e",
     "bin/promote-check.py": "52a33692d9e69b4b2887fe74a39b93b0b911003345df850000816d8f0fcf7a46"

@@ -75,7 +75,13 @@ if [ -n "${ORKEST_TDD_DIFF_FILE:-}" ] && [ -f "${ORKEST_TDD_DIFF_FILE}" ]; then
   DIFF="$(cat "$ORKEST_TDD_DIFF_FILE")"
 else
   BASE="${ORKEST_TDD_BASE_REF:-HEAD}"
-  DIFF="$(cd "$REPO_ROOT" && { git diff "$BASE" 2>/dev/null; git diff --cached 2>/dev/null; })"
+  case "$NORM" in
+    /*|[A-Za-z]:/*) DIFF_DIR="$(dirname "$NORM")" ;;
+    *) DIFF_DIR="$(dirname "$REPO_ROOT/$NORM")" ;;
+  esac
+  while [ ! -d "$DIFF_DIR" ]; do DIFF_DIR="$(dirname "$DIFF_DIR")"; done
+  git -C "$DIFF_DIR" rev-parse --verify --quiet "$BASE^{commit}" >/dev/null 2>&1 || BASE=HEAD
+  DIFF="$(git -C "$DIFF_DIR" diff --no-color --no-ext-diff --no-textconv "$BASE" -- 2>/dev/null)"
 fi
 # A multi-file engine patch (Codex apply_patch) that adds the test alongside the code
 # satisfies test-first: bin/ghostdev-hooks.py hands its added lines over here.
@@ -84,15 +90,37 @@ if [ -n "${ORKEST_TDD_PENDING_DIFF:-}" ] && [ -f "${ORKEST_TDD_PENDING_DIFF}" ];
 $(cat "$ORKEST_TDD_PENDING_DIFF")"
 fi
 
-# 5. New test symbol on an added (+) line?
+# 5. Check additions to test source files, including existing test bodies.
 HAS_TEST=0
-printf '%s\n' "$DIFF" | grep -E '^\+' | grep -Ev '^\+\+\+' | grep -Eq '(\bit\(|\bdescribe\(|\btest\(|\[Test\]|\[Fact\]|\bdef test_)' && HAS_TEST=1
-if [ "$HAS_TEST" -eq 1 ]; then log allow "$TARGET (test symbol present)"; exit 0; fi
+printf '%s\n' "$DIFF" | awk '
+  /^diff --git / || /^--- (a\/|\/dev\/null)/ { known = 1; hunk = 0; test_file = 0; next }
+  !hunk && /^\+\+\+ / {
+    known = 1
+    path = tolower(substr($0, 5))
+    sub(/\t.*/, "", path)
+    gsub(/^"|"$/, "", path)
+    test_file = path ~ /(^|\/)(tests?|__tests__)\// || path ~ /\.(test|spec)\./ || path ~ /(^|\/)test_|_test\./
+    test_file = test_file && path ~ /\.(cs|ts|tsx|js|jsx|py)$/
+    next
+  }
+  /^@@/ { hunk = 1; next }
+  /^\+/ {
+    line = substr($0, 2)
+    sub(/^[[:space:]]*/, "", line)
+    if ((hunk && test_file && line !~ /^(\/\/|#|\/\*|\*)/ && line ~ /[[:alnum:]_]/) ||
+        (!known && line ~ /^((it|describe|test)[[:space:]]*\(|\[(Test|Fact)\]|def test_)/)) {
+      found = 1
+      exit
+    }
+  }
+  END { exit !found }
+' && HAS_TEST=1
+if [ "$HAS_TEST" -eq 1 ]; then log allow "$TARGET (test edit present)"; exit 0; fi
 
 # 6. Violation — warn (1) or block (2). Explicit env/block-mode blocks immediately;
 #    graduated enforcement (opt-in: ORKEST_GRADUATED=1) warns the first violation this
 #    SESSION and blocks repeats (§6.4 warn-fatigue fix).
-MSG="[tdd-gate] $TARGET - no new test symbol in the session diff. Test-first not satisfied: add a failing test (Red), then the implementation (Green)."
+MSG="[tdd-gate] $TARGET - no test edit found in the session diff. Add or update a failing test (Red), then run it after the implementation (Green)."
 EXPLICIT=0
 if [ "${ORKEST_HOOK_BLOCK:-}" = "1" ] || [ "${GHOST_HARNESS_HOOK_BLOCK:-}" = "1" ] || [ "${MAREMOTO_METHOD_HOOK_BLOCK:-}" = "1" ] || [ "$BLOCK_IMPL" -eq 1 ]; then
   EXPLICIT=1

@@ -265,9 +265,12 @@ def cmd_run(args):
             if files:  # e.g. a delete-only patch on PreToolUse: nothing is written
                 return emit_codex(event, [(0, "", "")], hook)
             return emit_codex(event, [(1, "", "[orkest] %s: apply_patch body not parseable; policy not evaluated" % hook)], hook)
-        # A patch that adds a test alongside the implementation satisfies test-first:
-        # hand the gate the patch's added lines as pending diff (ORKEST_TDD_PENDING_DIFF).
-        pending = "\n".join("+" + ln for f in files for ln in f["added"].split("\n") if f["added"])
+        # Keep paths in the pending diff so the gate can identify edits to test files.
+        pending = "\n".join(
+            "diff --git pending pending\n+++ b/" + (f["move_to"] or f["path"]).replace("\\", "/")
+            + "\n@@\n" + "\n".join("+" + line for line in f["added"].splitlines())
+            for f in files if f["added"]
+        )
         tmp = None
         extra = {}
         if pending:
